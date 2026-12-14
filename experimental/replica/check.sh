@@ -13,8 +13,11 @@ case "${1:-all}" in
         ;;
     verify) go mod verify ;;
     accept)
-        test "${2##*/}" = store_test.go
-        go test -count=1 -v ./...
+        case "${2##*/}" in
+            store_test.go) go test -count=1 -v . ;;
+            sync_test.go) go test -count=1 -v ./cmd/twinsync ;;
+            *) exit 2 ;;
+        esac
         ;;
     test) go test -race -count=1 -cover ./... ;;
     all)
