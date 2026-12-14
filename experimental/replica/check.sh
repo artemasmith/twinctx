@@ -9,17 +9,18 @@ case "${1:-all}" in
     lint)
         files=$(gofmt -l .)
         if [ -n "$files" ]; then echo "$files"; exit 1; fi
-        go vet ./...
+        go vet -tags sqlite_fts5 ./...
         ;;
     verify) go mod verify ;;
     accept)
         case "${2##*/}" in
             store_test.go) go test -count=1 -v . ;;
+            search_test.go) go test -tags sqlite_fts5 -count=1 -v ./cmd/twinctx-mcp ;;
             sync_test.go) go test -count=1 -v ./cmd/twinsync ;;
             *) exit 2 ;;
         esac
         ;;
-    test) go test -race -count=1 -cover ./... ;;
+    test) go test -tags sqlite_fts5 -race -count=1 -cover ./... ;;
     all)
         sh ./check.sh lint
         sh ./check.sh verify
