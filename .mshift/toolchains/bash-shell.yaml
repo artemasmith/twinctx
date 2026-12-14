@@ -1,0 +1,27 @@
+stack: bash-shell
+name: TwinCtx Go replica
+language: go
+lint:
+  - id: shellcheck
+    cmd: git ls-files -z '*.sh' | xargs -0 shellcheck
+    exit_zero_required: true
+  - id: shell-syntax
+    cmd: git ls-files -z '*.sh' | xargs -0 -n1 sh -n
+    exit_zero_required: true
+  - id: gofmt-vet
+    cmd: sh experimental/replica/check.sh lint
+    exit_zero_required: true
+security:
+  - id: go-mod-verify
+    cmd: sh experimental/replica/check.sh verify
+    exit_zero_required: true
+  - id: gitleaks
+    cmd: gitleaks git --redact --no-banner --log-opts=origin/main..HEAD .
+    exit_zero_required: true
+coverage:
+  - id: go-race
+    cmd: sh experimental/replica/check.sh test
+    exit_zero_required: true
+  - id: pytest
+    cmd: python3 tools/quality.py tests
+    exit_zero_required: true
