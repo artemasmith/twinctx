@@ -1,0 +1,16 @@
+[Unit]
+Description=TwinCtx encrypted memory exchange
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=twin
+UMask=0077
+ExecStart=/home/twin/.local/bin/twinsync -dir /home/twin/.local/share/twinctx-sync sync
+TimeoutStartSec=180
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/twin/.local/share/twinctx-sync
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
