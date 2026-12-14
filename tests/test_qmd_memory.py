@@ -65,7 +65,10 @@ def test_fork_and_stale_document_are_rejected(decision):
     hit["sha256"] = hashlib.sha256(
         document(store.get([hit["id"]])[hit["id"]])
     ).hexdigest()
-    fact(store, "c", "Третья версия.", "2026-03-01", parent=hit["id"])
+    # Simulate a legacy fork that normal writes now reject.
+    fact(store, "c", "Третья версия.", "2026-03-01")
+    with store.db:
+        store.db.execute("update atoms set supersedes=? where id='c'", (hit["id"],))
     assert ask(store)["packed"] == ""
 
 

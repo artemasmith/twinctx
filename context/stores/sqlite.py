@@ -6,6 +6,7 @@ is the truth and memory atoms are written through to it at add time (RPO ≈ 0),
 an index in the full sense. WAL + busy_timeout: several processes of the owning zone share the
 file; writers serialise on the same host.
 """
+import datetime as dt
 import json
 import os
 import sqlite3
@@ -13,7 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
-from twinctx.contracts import EDGE_COLS, EDGE_SCHEMA_VERSION, Atom, COLS, now
+from twinctx.contracts import EDGE_COLS, EDGE_SCHEMA_VERSION as EDGE_SCHEMA_VERSION, Atom, COLS, now
 
 from .memory_history import family_query
 
@@ -58,6 +59,23 @@ def memory_canon_path() -> Path:
 def default_db_path() -> Path:
     home = Path(os.environ.get("HARNESS_HOME", Path.home() / "harness"))
     return Path(os.environ.get("TWINCTX_DB", home / "data" / "context" / "twinctx.db"))
+
+
+def _instant(value: str) -> dt.datetime:
+    if len(value) == 10:
+        return dt.datetime.combine(dt.date.fromisoformat(value), dt.time(), dt.timezone.utc)
+    point = dt.datetime.fromisoformat(value)
+    if point.tzinfo is None:
+        raise ValueError("memory timestamp requires a timezone")
+    return point
+
+
+def _same_request(old: Atom, new: Atom) -> bool:
+    # Closing a fact later must not invalidate a retry of its original request.
+    ignored = {"observed_at", "valid_to"}
+    if old.valid_from == old.observed_at and new.valid_from == new.observed_at:
+        ignored.add("valid_from")
+    return all(getattr(old, c) == getattr(new, c) for c in COLS if c not in ignored)
 
 
 class SqliteStore:
@@ -137,14 +155,48 @@ class SqliteStore:
                         (a.id, a.title, a.heading, a.text))
 
     def add_memory(self, a: Atom) -> None:
-        """Memory: append; if it supersedes an atom, close that atom's validity instead of deleting.
-        Canon-first: the JSONL line is appended BEFORE the index write, so a crash between the two
-        leaves the fact durable in the canon (import-memory replays it). Re-adding the same atom
-        may duplicate a canon line — export-memory rewrites the canon canonically and reconciles."""
+        self._add_memory(a, retry=False)
+
+    def add_memory_idempotent(self, a: Atom) -> None:
+        self._add_memory(a, retry=True)
+
+    def _add_memory(self, a: Atom, *, retry: bool) -> None:
         if os.environ.get('TWINCTX_EXPERIMENTAL_MEMORY_PROTOCOL') == '1':
             from .memory_runtime_experimental import add_memory
             add_memory(self, memory_canon_path(), a)
             return
+        if not a.id or a.kind != "memory" or a.valid_to or a.supersedes == a.id:
+            raise ValueError("expected an open memory fact with a distinct id")
+        start = _instant(a.valid_from) if a.valid_from else None
+        with self._memory_thread_lock:
+            if self.db.in_transaction:
+                raise RuntimeError("memory operation requires an idle connection")
+            with self.db:
+                # Serialize validation and publication across connections before touching JSONL.
+                self.db.execute("begin immediate")
+                old = self.get([a.id]).get(a.id)
+                if old:
+                    if retry and _same_request(old, a):
+                        return
+                    raise ValueError("memory id already in use")
+                if a.supersedes:
+                    parent = self.get([a.supersedes]).get(a.supersedes)
+                    if not parent or parent.kind != "memory" or parent.valid_to:
+                        raise ValueError("memory predecessor missing or closed")
+                    if not start or (parent.valid_from and start <= _instant(parent.valid_from)):
+                        raise ValueError("replacement must start after its predecessor")
+                    if self.db.execute(
+                        "select 1 from atoms where kind='memory' and supersedes=? limit 1",
+                        (a.supersedes,),
+                    ).fetchone():
+                        raise ValueError("memory predecessor already superseded")
+                self._append_memory(a)
+                if a.supersedes:
+                    self.db.execute("update atoms set valid_to=? where id=?", (a.valid_from, a.supersedes))
+                self._insert(a)
+
+    @staticmethod
+    def _append_memory(a: Atom) -> None:
         line = json.dumps({c: getattr(a, c) for c in COLS}, ensure_ascii=False, sort_keys=True)
         try:
             canon = memory_canon_path()
@@ -154,10 +206,6 @@ class SqliteStore:
         except OSError as e:   # the index write must still happen; the gap is visible and reconciled nightly
             print(f"twinctx: memory canon append failed ({e}) — atom indexed, not durable until export-memory",
                   file=sys.stderr)
-        with self.db:
-            if a.supersedes:
-                self.db.execute("update atoms set valid_to=? where id=? and kind='memory'", (a.valid_from or now(), a.supersedes))
-            self._insert(a)
 
     def close_memory(self, atom_id: str, valid_to: str) -> None:
         """Close a memory atom's validity without a successor (the plugin's 'remove' action)."""
@@ -274,7 +322,7 @@ class SqliteStore:
             part = ids[chunk:chunk + 500]
             q = ",".join("?" * len(part))
             for r in self.db.execute(f"select {','.join(COLS)} from atoms where id in ({q})", part):
-                out[r["id"]] = Atom(**{c: r[c] if r[c] is not None else Atom.__dataclass_fields__[c].default for c in COLS})
+                out[r["id"]] = Atom(**{c: r[c] for c in COLS if r[c] is not None})
         return out
 
     def by_source(self, source: str) -> list[Atom]:
