@@ -91,6 +91,10 @@ func TestRecallClients(t *testing.T) {
 	put(t, dir, "recall-owner", []byte("123\n"))
 	ev := hookEvent("hermes", recallQuestion)
 	extra := ev["extra"].(object)
+	extra["platform"] = "local"
+	if got := runHook(t, dir, "hermes", ev, bin); !strings.Contains(got, "XQ459") {
+		t.Fatal("Hermes local gateway", got)
+	}
 	extra["platform"] = "telegram"
 	extra["sender_id"] = "123"
 	if got := runHook(t, dir, "hermes", ev, bin); !strings.Contains(got, "XQ459") {

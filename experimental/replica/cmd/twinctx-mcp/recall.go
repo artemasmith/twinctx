@@ -52,7 +52,7 @@ func (ev recallEvent) question(dir, client string) string {
 		if ev.Event != "pre_llm_call" || ev.Profile != "default" || ev.Extra.Task != "" {
 			return ""
 		}
-		if ev.Extra.Platform == "cli" || (ev.Extra.Platform == "telegram" && personalTelegram(dir, ev.Extra.Sender)) {
+		if ev.Extra.Platform == "cli" || ev.Extra.Platform == "local" || (ev.Extra.Platform == "telegram" && personalTelegram(dir, ev.Extra.Sender)) {
 			return ev.Extra.Message
 		}
 	}
