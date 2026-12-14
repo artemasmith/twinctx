@@ -14,7 +14,13 @@ import sys
 import threading
 from pathlib import Path
 
-from twinctx.contracts import EDGE_COLS, EDGE_SCHEMA_VERSION as EDGE_SCHEMA_VERSION, Atom, COLS, now
+from twinctx.contracts import (
+    EDGE_COLS,
+    EDGE_SCHEMA_VERSION as EDGE_SCHEMA_VERSION,
+    Atom,
+    COLS,
+    now,
+)
 
 from .memory_history import family_query
 
@@ -63,7 +69,9 @@ def default_db_path() -> Path:
 
 def _instant(value: str) -> dt.datetime:
     if len(value) == 10:
-        return dt.datetime.combine(dt.date.fromisoformat(value), dt.time(), dt.timezone.utc)
+        return dt.datetime.combine(
+            dt.date.fromisoformat(value), dt.time(), dt.timezone.utc
+        )
     point = dt.datetime.fromisoformat(value)
     if point.tzinfo is None:
         raise ValueError("memory timestamp requires a timezone")
@@ -183,7 +191,9 @@ class SqliteStore:
                     parent = self.get([a.supersedes]).get(a.supersedes)
                     if not parent or parent.kind != "memory" or parent.valid_to:
                         raise ValueError("memory predecessor missing or closed")
-                    if not start or (parent.valid_from and start <= _instant(parent.valid_from)):
+                    if not start or (
+                        parent.valid_from and start <= _instant(parent.valid_from)
+                    ):
                         raise ValueError("replacement must start after its predecessor")
                     if self.db.execute(
                         "select 1 from atoms where kind='memory' and supersedes=? limit 1",
@@ -192,7 +202,10 @@ class SqliteStore:
                         raise ValueError("memory predecessor already superseded")
                 self._append_memory(a)
                 if a.supersedes:
-                    self.db.execute("update atoms set valid_to=? where id=?", (a.valid_from, a.supersedes))
+                    self.db.execute(
+                        "update atoms set valid_to=? where id=?",
+                        (a.valid_from, a.supersedes),
+                    )
                 self._insert(a)
 
     @staticmethod
