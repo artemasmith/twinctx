@@ -39,12 +39,12 @@ CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON docs BEGIN
 END;`
 
 const rankedSearch = `
-SELECT d.id,d.text,d.project FROM words JOIN docs d ON d.rowid=words.rowid
-WHERE words MATCH ?1 AND (?2='' OR d.project=?2)
+SELECT d.id,CASE WHEN d.hash GLOB 'vault:*' THEN snippet(words,0,'','',' … ',48) ELSE d.text END,d.project FROM words JOIN docs d ON d.rowid=words.rowid
+WHERE words MATCH ?1 AND (?5 OR d.hash NOT GLOB 'vault:*') AND (?2='' OR d.project=?2)
  AND (d.expires IS NULL OR d.expires>?3)
- AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.id=d.id AND x.rowid<>d.rowid)
- AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.replaces<>'' AND x.replaces=d.id
-   AND NOT EXISTS (SELECT 1 FROM docs y WHERE y.id=x.id AND y.rowid<>x.rowid))
+ AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.id=d.id AND (x.hash GLOB 'vault:*')=(d.hash GLOB 'vault:*') AND x.rowid<>d.rowid)
+ AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.replaces<>'' AND x.replaces=d.id AND d.hash NOT GLOB 'vault:*'
+   AND NOT EXISTS (SELECT 1 FROM docs y WHERE y.id=x.id AND y.hash NOT GLOB 'vault:*' AND y.rowid<>x.rowid))
 ORDER BY rank,d.id LIMIT ?4`
 
 var indexTokens = regexp.MustCompile(`[\pL\pN]+`)
@@ -62,33 +62,11 @@ func search(dir, query, project string, limit int) ([]Fact, error) {
 
 func searchIndex(dir, project string, limit int, buildMatch func(*sql.DB) (string, error)) ([]Fact, error) {
 	hits := []Fact{}
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("insecure replica directory")
-	}
-	path, err := filepath.Abs(filepath.Join(dir, "index.db"))
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, err
-	}
-	info, err = f.Stat()
-	f.Close()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("insecure index")
-	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_busy_timeout=5000&_txlock=immediate"}
-	db, err := sql.Open("sqlite3", uri.String())
+	db, err := openIndex(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(indexSchema); err != nil {
-		return nil, err
-	}
 	for attempt := 0; attempt < 3; attempt++ {
 		err = refreshIndex(db, dir)
 		if !errors.Is(err, errSourcesChanged) {
@@ -102,7 +80,7 @@ func searchIndex(dir, project string, limit int, buildMatch func(*sql.DB) (strin
 	if err != nil || match == "" {
 		return hits, err
 	}
-	rows, err := db.Query(rankedSearch, match, project, time.Now().UnixNano(), limit)
+	rows, err := db.Query(rankedSearch, match, project, time.Now().UnixNano(), limit, vaultEnabled(dir))
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +112,15 @@ func sourceStamp(path string) (string, error) {
 }
 
 func refreshIndex(db *sql.DB, dir string) error {
+	// Avoid acquiring the writer lock while a background vault refresh commits.
+	var priorState, priorBox string
+	if db.QueryRow("SELECT snapshot,journal FROM checkpoint WHERE singleton=1").Scan(&priorState, &priorBox) == nil {
+		state, e := sourceStamp(filepath.Join(dir, "state.json"))
+		box, f := sourceStamp(filepath.Join(dir, "outbox.jsonl"))
+		if e == nil && f == nil && state == priorState && box == priorBox {
+			return nil
+		}
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -231,7 +218,7 @@ func addJournal(path string, records map[string]json.RawMessage) error {
 
 // Consume the snapshot map, touching the FTS index only for changed rows.
 func applyDelta(tx *sql.Tx, records map[string]json.RawMessage) error {
-	rows, err := tx.Query("SELECT hash FROM docs")
+	rows, err := tx.Query("SELECT hash FROM docs WHERE hash NOT GLOB 'vault:*'")
 	if err != nil {
 		return err
 	}
@@ -283,4 +270,45 @@ func applyDelta(tx *sql.Tx, records map[string]json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+func openIndex(dir string) (*sql.DB, error) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("insecure replica directory")
+	}
+	name := "index.db"
+	// Older warm MCP processes prune every non-journal row. Isolate their cache.
+	if vaultEnabled(dir) {
+		raw, e := readVaultFile(filepath.Join(dir, "vault.json"), true)
+		if e != nil {
+			return nil, e
+		}
+		// A changed vault must never expose a previous root's snapshot.
+		name = fmt.Sprintf("index-vault-%x.db", sha256.Sum256(raw))
+	}
+	path, err := filepath.Abs(filepath.Join(dir, name))
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	info, err = f.Stat()
+	f.Close()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("insecure index")
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_busy_timeout=5000&_txlock=immediate&_journal_mode=WAL"}
+	db, err := sql.Open("sqlite3", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec(indexSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
 }
