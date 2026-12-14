@@ -7,7 +7,7 @@ TwinCtx SHALL автоматически подбирать актуальные
 - **WHEN** обычный вопрос о вымышленном объекте приходит как UserPromptSubmit в Codex или pre_llm_call в Hermes без указания на поиск или память
 - **THEN** в дополнительном контексте каждого клиента присутствует значение из записи об этом объекте, которого не было в вопросе
 - **AND** `twinctx-mcp -dir PATH -recall codex` читает из одного события JSON с `hook_event_name=UserPromptSubmit` строку `prompt` и возвращает один JSON-объект с `hookSpecificOutput.hookEventName=UserPromptSubmit` и текстом в `hookSpecificOutput.additionalContext`
-- **AND** в режиме `-recall hermes` для события `hook_event_name=pre_llm_call` с `profile=default` и `extra.platform=cli` обработчик читает `extra.user_message` и возвращает текст в поле `context`
+- **AND** в режиме `-recall hermes` для события `hook_event_name=pre_llm_call` с `profile=default` и `extra.platform=cli` либо `extra.platform=local` (личная сессия CLI через шлюз) обработчик читает `extra.user_message` и возвращает текст в поле `context`
 - **AND** для того же профиля с `extra.platform=telegram` вставка разрешена только при совпадении непустого `extra.sender_id` с `HERMES_SESSION_CHAT_ID` и ID из закрытого файла `PATH/recall-owner`
 - **AND** при несовпадении события с режимом, ином профиле или канале Hermes, неподтверждённом владельце Telegram или непустом `extra.kanban_task_id` обработчик возвращает `{}` до обращения к памяти
 - **AND** обработка не изменяет журнал памяти или снимок реплики. Без флага `-recall` сохраняется прежний протокол MCP
