@@ -57,6 +57,11 @@ func search(dir, query, project string, limit int) ([]Fact, error) {
 	}
 	// Only literal terms, even if the user types FTS syntax.
 	match := `"` + strings.Join(terms, `" "`) + `"`
+	return searchIndex(dir, project, limit, func(*sql.DB) (string, error) { return match, nil })
+}
+
+func searchIndex(dir, project string, limit int, buildMatch func(*sql.DB) (string, error)) ([]Fact, error) {
+	hits := []Fact{}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("insecure replica directory")
@@ -92,6 +97,10 @@ func search(dir, query, project string, limit int) ([]Fact, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	match, err := buildMatch(db)
+	if err != nil || match == "" {
+		return hits, err
 	}
 	rows, err := db.Query(rankedSearch, match, project, time.Now().UnixNano(), limit)
 	if err != nil {
