@@ -79,6 +79,9 @@ func recallContext(facts []Fact, red bool) string {
 	left := 1800 - utf8.RuneCountInString(b.String())
 	for i, f := range facts {
 		budget := left/(len(facts)-i) - 1
+		if strings.HasPrefix(f.ID, "vault:") {
+			f.Text = f.ID + " — " + f.Text
+		}
 		r := []rune(f.Text)
 		r = r[:min(len(r), budget)]
 		for {
@@ -123,7 +126,7 @@ func runRecall(dir, client string, in io.Reader, out io.Writer) {
 			result <- recallRed
 			return
 		}
-		result <- recallContext(facts, syncHealth(dir) != "green")
+		result <- recallContext(facts, syncHealth(dir) != "green" || vaultHealth(dir) == "red")
 	}()
 	var context string
 	select {
