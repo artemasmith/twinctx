@@ -11,23 +11,22 @@
 Факт записывается через Store до получения эмбеддера. Кэш принадлежит вызывающему коду.
 ### Multi-call invariants
 Для идентификатора от содержимого используется идемпотентная запись, если
-хранилище её поддерживает. CLI и MCP сохраняют строгую запись с id от времени.
+хранилище её поддерживает. CLI и MCP сохраняют строгую запись со случайным id.
 ### Edge cases
 Без явной темы используется general. Без valid_from берётся время наблюдения.
 Без эмбеддера или вектора факт доступен для BM25. Ошибка настройки эмбеддера
 оставляет сохранённый факт. Для хранилища без идемпотентной записи остаётся add_memory.
 ### Dependencies
-Store и часы из contracts, идентификаторы из ingest, эмбеддер и кэш вызывающей стороны.
+Store и часы из contracts, случайные идентификаторы из secrets, эмбеддер и кэш вызывающей стороны.
 """
 
 from __future__ import annotations
 
-import time
+import secrets
 from dataclasses import dataclass
 from typing import Callable
 
 from . import contracts
-from .ingest import atom_id
 
 
 @dataclass(frozen=True)
@@ -48,7 +47,7 @@ def build_memory_atom(draft: MemoryDraft) -> contracts.Atom:
     ts = contracts.now()
     src = f"memory/{draft.about or 'general'}"
     return contracts.Atom(
-        id=draft.identity or atom_id(src, int(time.time() * 1000)),
+        id=draft.identity or secrets.token_hex(8),
         source=src,
         corpus="memory",
         kind="memory",

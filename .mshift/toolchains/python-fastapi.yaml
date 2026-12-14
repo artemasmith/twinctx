@@ -1,0 +1,30 @@
+# Artharness maps .py files to this stack, including Python CLI projects.
+stack: python-fastapi
+name: TwinCtx
+language: python
+lint:
+  - id: ruff
+    cmd: python3 tools/quality.py lint
+    exit_zero_required: true
+typecheck:
+  - id: mypy
+    cmd: python3 tools/quality.py type
+    exit_zero_required: true
+security:
+  - id: bandit
+    cmd: python3 tools/quality.py security
+    exit_zero_required: true
+  - id: gitleaks
+    cmd: gitleaks git --redact --no-banner --log-opts=origin/main..HEAD .
+    exit_zero_required: true
+  - id: pip-audit
+    cmd: pip-audit --strict .
+    exit_zero_required: true
+performance_static:
+  - id: semgrep
+    cmd: python3 tools/quality.py perf
+    exit_zero_required: true
+coverage:
+  - id: pytest
+    cmd: python3 tools/quality.py tests
+    exit_zero_required: true
