@@ -194,11 +194,20 @@ func serve(dir string, in io.Reader, out io.Writer) error {
 	return scanner.Err()
 }
 
+func privateDir(dir string) bool {
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir() && info.Mode().Perm()&0077 == 0 && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid())
+}
+
 func main() {
 	dir := flag.String("dir", "", "private twinsync directory")
+	recall := flag.String("recall", "", "handle one prompt event (codex or hermes)")
 	flag.Parse()
-	info, err := os.Lstat(*dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+	if *recall != "" {
+		runRecall(*dir, *recall, os.Stdin, os.Stdout)
+		return
+	}
+	if !privateDir(*dir) {
 		fmt.Fprintln(os.Stderr, "twinctx-mcp: -dir must be a private directory")
 		os.Exit(2)
 	}
