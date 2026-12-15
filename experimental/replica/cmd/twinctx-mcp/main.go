@@ -85,6 +85,8 @@ func invoke(dir string, params json.RawMessage) object {
 		delete(args, "project_id")
 	}
 	switch call.Name {
+	case "twinctx_semantic_search", "twinctx_semantic_save":
+		return semantic(dir, call.Name, project, args)
 	case "twinctx_search", "twinctx_neighbors":
 		limit := 10
 		if v, exists := args["limit"]; exists {
@@ -180,7 +182,7 @@ func respond(dir string, line []byte) object {
 	case "ping":
 		reply["result"] = object{}
 	case "tools/list":
-		reply["result"] = object{"tools": toolList()}
+		reply["result"] = object{"tools": append(toolList(), semanticTools(dir)...)}
 	case "tools/call":
 		result := invoke(dir, req.Params)
 		result["sync"] = syncHealth(dir)
