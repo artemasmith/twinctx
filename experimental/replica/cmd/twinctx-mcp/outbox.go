@@ -16,7 +16,25 @@ import (
 )
 
 func remember(dir, text, project string) (string, error) {
-	if strings.TrimSpace(text) == "" || len(text) > 64<<10 || len(project) > 256 || !utf8.ValidString(text) || !utf8.ValidString(project) {
+	if reservedMemory(project) {
+		return "", errors.New("reserved memory project")
+	}
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	id := "mcp-" + hex.EncodeToString(token[:])
+	fields := map[string]string{"id": id, "text": text}
+	if project != "" {
+		fields["project_id"] = project
+	}
+	return appendRecord(dir, fields)
+}
+
+// Keep one persistence boundary for MCP, hook deliveries and derived records.
+func appendRecord(dir string, fields map[string]string) (string, error) {
+	id, text, project := fields["id"], fields["text"], fields["project_id"]
+	if id == "" || len(id) > 256 || strings.TrimSpace(text) == "" || len(text) > 64<<10 || len(project) > 256 || !utf8.ValidString(text) || !utf8.ValidString(project) {
 		return "", errors.New("invalid memory")
 	}
 	info, err := os.Lstat(dir)
@@ -45,15 +63,6 @@ func remember(dir, text, project string) (string, error) {
 		return "", errors.New("outbox not configured")
 	}
 
-	var token [16]byte
-	if _, err = rand.Read(token[:]); err != nil {
-		return "", err
-	}
-	id := "mcp-" + hex.EncodeToString(token[:])
-	fields := map[string]string{"id": id, "text": text}
-	if project != "" {
-		fields["project_id"] = project
-	}
 	// Marshal a map so the byte order matches twinsync's canonical checkpoint.
 	line, err := json.Marshal(fields)
 	if err != nil {

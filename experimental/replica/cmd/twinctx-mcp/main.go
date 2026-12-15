@@ -220,6 +220,7 @@ func main() {
 	dir := flag.String("dir", "", "private twinsync directory")
 	recall := flag.String("recall", "", "handle one prompt event (codex or hermes)")
 	index := flag.Bool("index-vault", false, "refresh local Obsidian notes and links")
+	ingest := flag.Bool("import-memory", false, "import owner memory on stdin")
 	flush := flag.Bool("flush-dialog", false, "deliver pending personal memories")
 	flag.Parse()
 	if *recall != "" {
@@ -230,8 +231,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "twinctx-mcp: -dir must be a private directory")
 		os.Exit(2)
 	}
+	if *ingest {
+		cfg, _ := memoryMode(*dir)
+		if !cfg.Enabled || importMemory(*dir, os.Stdin) != nil {
+			fmt.Fprintln(os.Stderr, "TwinCtx: memory import failed")
+			os.Exit(1)
+		}
+		return
+	}
 	if *flush {
-		if err := flushDialog(*dir); err != nil {
+		if err := flushMemory(*dir); err != nil {
 			fmt.Fprintln(os.Stderr, "TwinCtx: delivery pending")
 			os.Exit(1)
 		}

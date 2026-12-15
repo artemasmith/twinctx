@@ -100,9 +100,14 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 	if !privateDir(dir) {
 		return recallRed
 	}
-	cfg := configuredCommand(dir, true)
+	mode, primary := memoryMode(dir)
+	var cfg semanticConfig
 	var op, text string
-	if cfg.Command != nil {
+	if primary {
+		if mode.Enabled && mode.Automatic {
+			op, text = dialogIntent(ev, q, true)
+		}
+	} else if cfg = configuredCommand(dir, true); cfg.Command != nil {
 		op, text = dialogIntent(ev, q, cfg.Native)
 	}
 	budget := 1500 * time.Millisecond
@@ -122,8 +127,13 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 		local <- localResult{facts, err != nil || syncHealth(dir) != "green" || vaultHealth(dir) == "red"}
 	}(local)
 	var remote chan object
-	failed := false
-	if op == "capture" {
+	failed := primary && !mode.Enabled
+	if primary && op == "capture" {
+		failed = captureLocal(dir, text, mode.Enrich) != nil
+	} else if primary && op == "recall" {
+		remote = make(chan object, 1)
+		go func(out chan<- object) { out <- localHint(dir, text) }(remote)
+	} else if op == "capture" {
 		failed = queueDialog(dir, text, cfg.Native) != nil
 	} else if op == "recall" {
 		remote = make(chan object, 1)
