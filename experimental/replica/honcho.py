@@ -72,10 +72,65 @@ NATIVE_GUIDANCE = (
 )
 
 
+def export_memory(post, workspace, session):
+    """Server-only readback. Never infer, generate or return raw chat history."""
+    if workspace != "native-owner":
+        raise ValueError("workspace")
+    card = post("/peers/owner/card")["peer_card"]
+    if card is None:
+        card = []
+    if not isinstance(card, list) or len(card) > 128:
+        raise ValueError("card")
+    artifacts = []
+    summaries = post("/sessions/" + session + "/summaries")
+    if summaries["id"] != session:
+        raise ValueError("summary session")
+    for key in ("short_summary", "long_summary"):
+        item = summaries[key]
+        if item is not None:
+            artifacts.append(
+                {
+                    "kind": "summary",
+                    "session_id": session,
+                    "id": key + "-" + field(item, "message_id", 128),
+                    "text": field(item, "content", 65536),
+                }
+            )
+    page = 1
+    while True:
+        result = post(f"/conclusions/list?size=25&page={page}", {"filters": {}})
+        if result["page"] != page or not isinstance(result["items"], list):
+            raise ValueError("conclusions page")
+        for row in result["items"]:
+            if (
+                row["observer_id"] != "owner"
+                or row["observed_id"] != "owner"
+                or row.get("session_id") not in (None, session)
+            ):
+                continue
+            artifacts.append(
+                {
+                    "kind": "observation",
+                    "session_id": session,
+                    "id": field(row, "id", 256),
+                    "text": field(row, "content", 65536),
+                }
+            )
+        if page >= result["pages"]:
+            break
+        page += 1
+    return {
+        "source": "honcho",
+        "workspace": workspace,
+        "card": card,
+        "artifacts": artifacts,
+    }
+
+
 def run(config, request):
     op = request["op"]
     project = field(request, "project_id", 256)
-    native = op in ("native_capture", "native_recall", "native_status")
+    native = op in ("native_capture", "native_recall", "native_status", "native_export")
     if native and project != "owner-dialog-v1":
         raise ValueError("native project")
     endpoint = config["native"] if native else config
@@ -110,6 +165,8 @@ def run(config, request):
             return json.loads(response.read(262144))
 
     session = hashlib.sha256(project.encode()).hexdigest()
+    if op == "native_export":
+        return export_memory(post, workspace, session)
     if op == "native_status":
         status = post("/queue/status")
         return {

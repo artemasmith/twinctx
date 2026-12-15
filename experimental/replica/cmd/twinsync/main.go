@@ -111,6 +111,21 @@ func initialize(dir string) error {
 		if closeErr != nil {
 			return closeErr
 		}
+		// New installations own their writes. Personal capture and external
+		// processing require separate opt-ins. Never overwrite an upgrade.
+		settings, openErr := os.OpenFile(filepath.Join(dir, "memory.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if openErr == nil {
+			_, writeErr := settings.WriteString("{\"enabled\":true}\n")
+			closeErr := settings.Close()
+			if writeErr != nil {
+				return writeErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		} else if !os.IsExist(openErr) {
+			return openErr
+		}
 	} else if !os.IsExist(err) {
 		return err
 	}

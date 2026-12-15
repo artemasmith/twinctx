@@ -41,11 +41,12 @@ END;`
 const rankedSearch = `
 SELECT d.id,CASE WHEN d.hash GLOB 'vault:*' THEN snippet(words,0,'','',' … ',48) ELSE d.text END,d.project FROM words JOIN docs d ON d.rowid=words.rowid
 WHERE words MATCH ?1 AND (?5 OR d.hash NOT GLOB 'vault:*') AND (?2='' OR d.project=?2)
+ AND (?2<>'' OR d.project NOT IN ('owner-card-v1','owner-dialog-v1','owner-archive-v1'))
  AND (d.expires IS NULL OR d.expires>?3)
  AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.id=d.id AND (x.hash GLOB 'vault:*')=(d.hash GLOB 'vault:*') AND x.rowid<>d.rowid)
  AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.replaces<>'' AND x.replaces=d.id AND d.hash NOT GLOB 'vault:*'
    AND NOT EXISTS (SELECT 1 FROM docs y WHERE y.id=x.id AND y.hash NOT GLOB 'vault:*' AND y.rowid<>x.rowid))
-ORDER BY rank,d.id LIMIT ?4`
+ORDER BY CASE WHEN ?2='owner-dialog-v1' THEN d.id END DESC,rank,d.id LIMIT ?4`
 
 var indexTokens = regexp.MustCompile(`[\pL\pN]+`)
 

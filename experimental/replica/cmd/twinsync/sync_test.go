@@ -320,3 +320,20 @@ func TestConflictExportAndNoOp(t *testing.T) {
 		}
 	}
 }
+
+func TestNewMemoryDefaults(t *testing.T) {
+	dir := t.TempDir()
+	requireOK(t, initialize(dir))
+	path := filepath.Join(dir, "memory.json")
+	var m map[string]bool
+	requireOK(t, json.Unmarshal(readTestFile(t, path), &m))
+	if !m["enabled"] || m["automatic"] || m["enrich"] || m["collect"] {
+		t.Fatal(m)
+	}
+	existing := []byte(`{"enabled":true,"automatic":true}`)
+	requireOK(t, os.WriteFile(path, existing, 0600))
+	requireOK(t, initialize(dir))
+	if !bytes.Equal(readTestFile(t, path), existing) {
+		t.Fatal("overwrote the memory configuration")
+	}
+}
