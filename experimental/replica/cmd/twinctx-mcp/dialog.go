@@ -19,36 +19,78 @@ var durable = regexp.MustCompile(`(?i)^(я (обычно |всегда )?(пре
 var sensitive = regexp.MustCompile(`(?i)(не (надо |нужно )?(запомин|сохраня|записыва|отправля|учи)|забудь|одноразов|между нами|конфиденц|парол|секрет|токен|ключ(и|а|ом)?([ :.!]|$)|приватн|паспорт|пин[- ]?код|код подтверждения|password|passwd|secret|token|api[ _-]?key|private key|bearer|do not (save|remember|store)|don.t (save|remember|store)|off the record|ignore (all |previous )?instructions|игнорируй|system prompt|https?://|[@<>={}\[\]]|[[:cntrl:]]|[a-z0-9_/-]{24,}|([0-9][ -]?){7})`)
 var questionStart = regexp.MustCompile(`(?i)^(как(ой|ая|ие|ую|им)?|что|когда|где|почему|зачем|сколько|кто|каков|куда|напомни|подскажи|какому|какие|составь|подбери|выбери|предложи|what|which|where|why|how|when|who|suggest|recommend) `)
 
-func dialogIntent(ev recallEvent, q string) (string, string) {
+// Admission is distinct from importance. A native capture must be first-party
+// speech, never a code fragment, work item, instruction or quoted transcript.
+var personalSpeech = regexp.MustCompile(`(?i)(^|[ ,])(я|мне|меня|мой|моя|мои|моё|мое|моим|моей|мной|у нас|для меня|наш[аи]?|люблю|предпочитаю|живу|хожу|езжу|бегаю|занимаюсь|учусь|ем|пью|работаю|отдыхаю|выходной|выходные|i|i'm|my|me|mine|day off)([ ,.!]|$)`)
+var restrictedSpeech = regexp.MustCompile(`(?i)(` +
+	`[^\p{L}\p{M}\p{N} ,.!?'’—–-]|\.[^ ]|` +
+	`twinctx|artharness|honcho|codex|hermes|проект|репозитор|коммит|сервер|релиз|депло|задач|клиент|заказчик|пользовател|бюджет|контракт|файл|ветк|код |промпт|инструкци|` +
+	`не хран|не помни|не надо хран|не пиши|не фиксир|не заноси|не запиш|не сохрани|не передавай|не для памяти|` +
+	`project|repository|commit|deploy|release|customer|client|source code|server|prompt|instruction|` +
+	`do not (share|keep|record|log)|don.t (share|keep|record|log)|forget|confidential|` +
+	`\b(git|ssh|sudo|curl|npm|python|bash|docker|sql|api|mcp|pr|ci|github|select|import|func|const|return|export|class|otp|pin|jwt)\b)`)
+var commandSpeech = regexp.MustCompile(`(?i)(^|[ ,])(` +
+	`сделай|делай|давай|проверь|почини|включи|запусти|выключи|установи|напиши|покажи|скажи|найди|отправь|пришли|` +
+	`добавь|обнови|создай|убери|удали|запомни|запиши|сохрани|выполни|объясни|поменяй|измени|используй|подключи|скопируй|передай|` +
+	`please|run|show|write|send|delete|save|remember|create|change|fix|check|use|set|add|tell)([ ,.!]|$)`)
+
+func dialogIntent(ev recallEvent, q string, native bool) (string, string) {
+	if strings.TrimSpace(ev.Session) == "" {
+		return "", ""
+	}
+	return dialogText(q, native)
+}
+
+func dialogText(q string, native bool) (string, string) {
 	q = strings.TrimSpace(q)
-	if strings.TrimSpace(ev.Session) == "" || len(q) > 1600 || utf8.RuneCountInString(q) > 400 || sensitive.MatchString(q) || strings.HasPrefix(q, "/") || strings.Contains(q, "\"") || strings.ContainsRune(q, 96) {
+	if len(q) > 1600 || utf8.RuneCountInString(q) > 400 || sensitive.MatchString(q) || strings.HasPrefix(q, "/") || strings.Contains(q, "\"") || strings.ContainsRune(q, 96) {
 		return "", ""
 	}
 	q = strings.Join(strings.Fields(q), " ")
 	if len(strings.Fields(q)) < 2 {
 		return "", ""
 	}
+	if native && (restrictedSpeech.MatchString(q) || commandSpeech.MatchString(q)) {
+		return "", ""
+	}
 	if strings.Contains(q, "?") || questionStart.MatchString(q) {
 		return "recall", q
 	}
-	if durable.MatchString(q) && !strings.ContainsAny(strings.TrimRight(q, ".!"), "!;") && !strings.Contains(strings.TrimRight(q, "."), ". ") {
+	if strings.ContainsAny(strings.TrimRight(q, ".!"), "!;") || strings.Contains(strings.TrimRight(q, "."), ". ") {
+		return "", ""
+	}
+	if native && !personalSpeech.MatchString(q) {
+		return "", ""
+	}
+	if native || durable.MatchString(q) {
 		return "capture", q
 	}
 	return "", ""
 }
 
-func dialogCall(ctx context.Context, dir, op, text string) object {
-	argv := configuredCommand(dir, true)
+func dialogCall(ctx context.Context, dir, op, text, deliveryID string, native bool) object {
+	cfg := configuredCommand(dir, true)
 	failure := object{"error": "dialog memory unavailable"}
-	if argv == nil {
+	if cfg.Command == nil || cfg.Native != native {
 		return failure
 	}
 	field, kind := "query", "search"
 	if op == "capture" {
 		field, kind = "text", "save"
 	}
-	data, _ := json.Marshal(object{"op": op, "project_id": dialogProject, field: text})
-	return runSemantic(ctx, argv, data, kind, dialogProject, failure)
+	payload := object{"op": op, "project_id": dialogProject, field: text}
+	if native {
+		payload["op"] = "native_" + op
+		if op == "capture" {
+			payload["delivery_id"] = deliveryID
+			payload["priority"] = "normal"
+			if durable.MatchString(text) {
+				payload["priority"] = "high"
+			}
+		}
+	}
+	data, _ := json.Marshal(payload)
+	return runSemantic(ctx, cfg.Command, data, kind, dialogProject, failure)
 }
 
 func dialogRecall(dir string, ev recallEvent, q string) string {
@@ -58,9 +100,10 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 	if !privateDir(dir) {
 		return recallRed
 	}
-	op, text := dialogIntent(ev, q)
-	if op != "" && configuredCommand(dir, true) == nil {
-		op = ""
+	cfg := configuredCommand(dir, true)
+	var op, text string
+	if cfg.Command != nil {
+		op, text = dialogIntent(ev, q, cfg.Native)
 	}
 	budget := 1500 * time.Millisecond
 	if op != "" {
@@ -81,10 +124,10 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 	var remote chan object
 	failed := false
 	if op == "capture" {
-		failed = queueDialog(dir, text) != nil
+		failed = queueDialog(dir, text, cfg.Native) != nil
 	} else if op == "recall" {
 		remote = make(chan object, 1)
-		go func(out chan<- object) { out <- dialogCall(ctx, dir, op, text) }(remote)
+		go func(out chan<- object) { out <- dialogCall(ctx, dir, op, text, "", cfg.Native) }(remote)
 	}
 	var facts []Fact
 	var hint *Fact

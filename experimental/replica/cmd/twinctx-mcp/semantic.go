@@ -17,30 +17,34 @@ import (
 
 // This config authorizes executing a local program. Recheck it on every
 // invocation even if the client has cached an earlier tools/list response.
-func semanticCommand(dir string) []string { return configuredCommand(dir, false) }
-func configuredCommand(dir string, automatic bool) []string {
+func semanticCommand(dir string) []string { return configuredCommand(dir, false).Command }
+
+type semanticConfig struct {
+	Automatic bool
+	Enabled   bool
+	Native    bool
+	Command   []string
+}
+
+func configuredCommand(dir string, automatic bool) semanticConfig {
 	if !privateDir(dir) {
-		return nil
+		return semanticConfig{}
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "honcho.json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil
+		return semanticConfig{}
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil
+		return semanticConfig{}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 16385))
-	var cfg struct {
-		Automatic bool
-		Enabled   bool
-		Command   []string
-	}
+	var cfg semanticConfig
 	if err != nil || len(data) > 16384 || json.Unmarshal(data, &cfg) != nil || !cfg.Enabled || (automatic && !cfg.Automatic) || len(cfg.Command) == 0 || !filepath.IsAbs(cfg.Command[0]) {
-		return nil
+		return semanticConfig{}
 	}
-	return cfg.Command
+	return cfg
 }
 
 func semanticTools(dir string) []object {
