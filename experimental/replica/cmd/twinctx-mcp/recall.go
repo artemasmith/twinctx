@@ -9,15 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 	"unicode/utf8"
 )
 
 type recallEvent struct {
+	Session string `json:"session_id"`
 	Event   string `json:"hook_event_name"`
 	Prompt  string `json:"prompt"`
 	Profile string `json:"profile"`
 	Extra   struct {
+		Parent   string `json:"parent_session_id"`
 		Platform string `json:"platform"`
 		Message  string `json:"user_message"`
 		Sender   string `json:"sender_id"`
@@ -111,35 +112,13 @@ func runRecall(dir, client string, in io.Reader, out io.Writer) {
 		return
 	}
 
-	// This mode exits after one event. A blocked SQLite or journal lock
-	// must not keep the client waiting for the longer MCP busy timeout.
-	result := make(chan string, 1)
-	timer := time.NewTimer(1500 * time.Millisecond)
-	defer timer.Stop()
-	go func() {
-		if !privateDir(dir) {
-			result <- recallRed
-			return
-		}
-		facts, err := recallSearch(dir, q)
-		if err != nil {
-			result <- recallRed
-			return
-		}
-		result <- recallContext(facts, syncHealth(dir) != "green" || vaultHealth(dir) == "red")
-	}()
-	var context string
-	select {
-	case context = <-result:
-	case <-timer.C:
-		context = recallRed
-	}
-	if context == "" {
+	ctx := dialogRecall(dir, ev, q)
+	if ctx == "" {
 		return
 	}
 	if client == "codex" {
-		answer["hookSpecificOutput"] = object{"hookEventName": "UserPromptSubmit", "additionalContext": context}
+		answer["hookSpecificOutput"] = object{"hookEventName": "UserPromptSubmit", "additionalContext": ctx}
 	} else {
-		answer["context"] = context
+		answer["context"] = ctx
 	}
 }
