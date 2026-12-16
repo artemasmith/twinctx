@@ -31,7 +31,7 @@ case "${1:-all}" in
             python=python3
             if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi
             for resolver in "" "$temp/twinctx-policy"; do
-                TWINCTX_EMBED=none PYTHONPATH="$PWD/context" TWINCTX_POLICY_BIN="$resolver" \
+                TWINCTX_EMBED=none PYTHONPATH="$PWD/context${PYTHONPATH:+:$PYTHONPATH}" TWINCTX_POLICY_BIN="$resolver" \
                     "$python" -B -m pytest -q tests/test_time_policy.py tests/test_project_search.py
             done
         fi
