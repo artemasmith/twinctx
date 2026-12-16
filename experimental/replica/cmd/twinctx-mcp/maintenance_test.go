@@ -206,3 +206,35 @@ func TestMaintenanceHealth(t *testing.T) {
 	put(t, dir, "state.json", []byte("broken"))
 	check("unknown", 0)
 }
+
+// SPEC:maintenance/memory/quarantine
+func TestMaintenanceLegacyWriter(t *testing.T) {
+	dir := readyReplica(t)
+	snapshot(t, dir, pilots()...)
+	bin := maintenanceBin(t)
+	reportFor(t, bin, dir, "quarantine")
+	c := connect(t, dir, bin)
+	q := object{"query": "pilot00000"}
+	c.hits(q)
+	// The old MCP rereads the unfiltered snapshot on the next sync. Exercise
+	// its actual delta writer without routing the write through the new filter.
+	put(t, dir, "outbox.jsonl", []byte("{\"id\":\"new\",\"text\":\"afterSync\"}\n"))
+	records, err := loadRecords(dir)
+	must(t, err)
+	db, err := openIndex(dir)
+	must(t, err)
+	defer db.Close()
+	tx, err := db.Begin()
+	must(t, err)
+	defer tx.Rollback()
+	must(t, applyDelta(tx, records))
+	must(t, tx.Commit())
+	var visible, ordinary int
+	must(t, db.QueryRow("SELECT count(*) FROM words WHERE words MATCH 'pilot00000'").Scan(&visible))
+	must(t, db.QueryRow("SELECT count(*) FROM words WHERE words MATCH 'afterSync'").Scan(&ordinary))
+	if visible != 0 || ordinary != 1 {
+		t.Fatalf("legacy refresh exposed %d synthetic and %d ordinary hits", visible, ordinary)
+	}
+	reportFor(t, bin, dir, "restore")
+	c.hits(q, Fact{"pilot00000", pilots()[0]["text"].(string), ""})
+}

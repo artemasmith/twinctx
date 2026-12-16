@@ -271,6 +271,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, "twinctx-mcp: maintenance failed")
 			os.Exit(1)
 		}
+		// Legacy clients cannot read the decision file. Publish the index
+		// guard before reporting success, including on idempotent retries.
+		if *maintenance != "audit" && currentQuality(*dir).Status == "unknown" {
+			fmt.Fprintln(os.Stderr, "twinctx-mcp: decision recorded, index refresh pending")
+			os.Exit(1)
+		}
 		if json.NewEncoder(os.Stdout).Encode(report) != nil {
 			os.Exit(1)
 		}
