@@ -19,13 +19,14 @@ import (
 )
 
 type quality struct {
-	Status      string `json:"status"`
-	Total       int    `json:"total"`
-	Conflicts   int    `json:"conflicts"`
-	Missing     int    `json:"missing"`
-	Candidates  int    `json:"candidates"`
-	Quarantined int    `json:"quarantined"`
-	Ambiguous   int    `json:"ambiguous"`
+	excluded    []string // Exact verified hashes, never serialized in the report.
+	Status      string   `json:"status"`
+	Total       int      `json:"total"`
+	Conflicts   int      `json:"conflicts"`
+	Missing     int      `json:"missing"`
+	Candidates  int      `json:"candidates"`
+	Quarantined int      `json:"quarantined"`
+	Ambiguous   int      `json:"ambiguous"`
 }
 
 // The public fixture is identified by all canonical content hashes together.
@@ -79,6 +80,7 @@ func inspectMemory(records map[string]json.RawMessage, enabled bool) (quality, m
 			delete(records, hash)
 		}
 		q.Quarantined = len(hashes)
+		q.excluded = hashes
 	}
 	for p := range parents {
 		if counts[p] == 0 {
