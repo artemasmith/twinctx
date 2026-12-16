@@ -121,9 +121,12 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 		facts []Fact
 		red   bool
 	}
+	// On a cold database both reads would attempt to enable WAL at once.
+	initialized := make(chan struct{})
 	local := make(chan localResult, 1)
 	go func(local chan<- localResult) {
 		facts, err := recallSearch(dir, q)
+		close(initialized)
 		local <- localResult{facts, err != nil || syncHealth(dir) != "green" || vaultHealth(dir) == "red"}
 	}(local)
 	var remote chan object
@@ -132,7 +135,7 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 		failed = captureLocal(dir, text, mode.Enrich) != nil
 	} else if primary && op == "recall" {
 		remote = make(chan object, 1)
-		go func(out chan<- object) { out <- localHint(dir, text) }(remote)
+		go func(out chan<- object) { <-initialized; out <- localHint(dir, text) }(remote)
 	} else if op == "capture" {
 		failed = queueDialog(dir, text, cfg.Native) != nil
 	} else if op == "recall" {

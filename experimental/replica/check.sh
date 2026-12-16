@@ -15,12 +15,27 @@ case "${1:-all}" in
     accept)
         case "${2##*/}" in
             store_test.go) go test -count=1 -v . ;;
-            search_test.go|recall_test.go|vault_test.go|semantic_test.go|dialog_test.go|native_test.go|authority_test.go) go test -tags sqlite_fts5 -count=1 -v ./cmd/twinctx-mcp ;;
+            search_test.go|recall_test.go|vault_test.go|semantic_test.go|dialog_test.go|native_test.go|authority_test.go|policy_test.go) go test -tags sqlite_fts5 -count=1 -v ./cmd/twinctx-mcp ;;
             sync_test.go) go test -count=1 -v ./cmd/twinsync ;;
             *) exit 2 ;;
         esac
         ;;
-    test) go test -tags sqlite_fts5 -race -count=1 -cover ./... ;;
+    test)
+        go test -tags sqlite_fts5 -race -count=1 -cover ./...
+        # The standalone Go module may be distributed without the Python client.
+        if [ -f ../../context/twinctx/cli.py ]; then
+            temp=$(mktemp -d)
+            trap 'rm -f "$temp/twinctx-policy"; rmdir "$temp"' EXIT
+            go build -o "$temp/twinctx-policy" ./cmd/twinctx-policy
+            cd ../..
+            python=python3
+            if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi
+            for resolver in "" "$temp/twinctx-policy"; do
+                TWINCTX_EMBED=none PYTHONPATH="$PWD/context${PYTHONPATH:+:$PYTHONPATH}" TWINCTX_POLICY_BIN="$resolver" \
+                    "$python" -B -m pytest -q tests/test_time_policy.py tests/test_project_search.py
+            done
+        fi
+        ;;
     all)
         sh ./check.sh lint
         sh ./check.sh verify

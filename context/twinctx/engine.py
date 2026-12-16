@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Optional
 
-from .qmd_memory import candidates as memory_candidates, is_current
+from .qmd_memory import candidates as memory_candidates
+from .time_policy import active_ids, instant
 from .connectors import is_raw_telegram_source
 from .contracts import Atom, Store, now
 from .reranker import filter_reranked as _filter_reranked
@@ -135,6 +136,7 @@ class Engine:
     def search(self, req: AssembleRequest, *, checkpoint=None) -> tuple[list[Atom], dict]:
         self._check_deadline()
         as_of = req.as_of or now()
+        instant(as_of)
         counts = Counter()
         online_candidates = getattr(self.store, "online_candidates", None) if self._lexical_only else None
         terms = retrieval_terms(req.query) if online_candidates else query_terms(req.query)
@@ -154,6 +156,18 @@ class Engine:
             fused[atom.id] += 1 / (RRF_K + rank)
         cos = dict(vec)
         atoms = self.store.get(list(fused))
+        scoped = (
+            a
+            for a in atoms.values()
+            if (req.allowed_sources is None or a.source in req.allowed_sources)
+            and (not req.corpora or any(a.corpus.startswith(c) for c in req.corpora))
+            and a.trust >= req.min_trust
+        )
+        visible = (
+            active_ids(self.store, scoped, as_of, degraded)
+            if req.include_memory
+            else set()
+        )
         atoms.update(memory_hits)
         kept = []
         lexical_strength = dict(kw) if online_candidates else {}
@@ -173,7 +187,7 @@ class Engine:
                 if not req.include_memory:
                     counts["filtered_by_kind"] += 1
                     continue
-                if i not in memory_hits and not is_current(self.store, a, as_of):
+                if i not in memory_hits and i not in visible:
                     counts["filtered_by_time"] += 1
                     continue
             if a.trust < req.min_trust:
@@ -286,13 +300,21 @@ class Engine:
     # ── graph expansion (seed → traverse; typed edges only; bounded; decayed; default-on) ──────
     DECAY = 0.7   # score × weight × 0.7^(hop-1)
 
-    def expand(self, seeds: list[Atom], req: AssembleRequest, graph: bool) -> list[Atom]:
+    def expand(
+        self,
+        seeds: list[Atom],
+        req: AssembleRequest,
+        graph: bool,
+        *,
+        issues: list[str] | None = None,
+    ) -> list[Atom]:
         """Typed-edge BFS from the surviving seeds, 1..graph_hops hops (A7). Per-hop and total
         limits apply, seeds/taken atoms are never duplicated, and every candidate passes the
         usual corpus/kind/trust checks. Edge validity/project/dangling filters live in SQL (A6)."""
         if not graph or req.graph_hops < 1 or not seeds:
             return []
         as_of = req.as_of or now()
+        instant(as_of)
         seen = {a.id for a in seeds}
         frontier = [(s, s.id) for s in seeds[:5]]          # (node atom, origin seed id)
         pool: dict[str, tuple] = {}                        # id -> (score, hop, seed_id, edge)
@@ -313,6 +335,11 @@ class Engine:
                 break
             found.sort(key=lambda x: (-x[3], x[0]))
             got = self.store.get([i for i, *_ in found])
+            visible = (
+                active_ids(self.store, got.values(), as_of, issues)
+                if req.include_memory
+                else set()
+            )
             accepted = []
             for i, e, origin, sc in found:
                 if len(pool) >= req.graph_max_atoms:
@@ -320,7 +347,7 @@ class Engine:
                 a = got.get(i)
                 if not a or is_raw_telegram_source(a.source):
                     continue
-                if (a.kind == "memory" and not req.include_memory) or a.trust < req.min_trust:
+                if (a.kind == "memory" and i not in visible) or a.trust < req.min_trust:
                     continue
                 if req.corpora and not any(a.corpus.startswith(c) for c in req.corpora):
                     continue
@@ -335,11 +362,13 @@ class Engine:
         ranked = sorted(pool.items(), key=lambda x: (-x[1][0], x[0]))[: req.graph_max_atoms]
         self.graph_edges_considered, self.graph_hops_used = considered, hops_used
         out = []
+        results = self.store.get([i for i, _ in ranked]) if ranked else {}
+        visible = active_ids(self.store, results.values(), as_of, issues)
         for i, (sc, hop, origin, e) in ranked:
-            a = self.store.get([i]).get(i)
+            a = results.get(i)
             if not a or is_raw_telegram_source(a.source):
                 continue
-            if a.kind == "memory" and not is_current(self.store, a, as_of):
+            if a.kind == "memory" and i not in visible:
                 continue
             a.via = "graph"
             a.extra = {"hop": hop, "from": origin,
@@ -358,7 +387,7 @@ class Engine:
 
         seeds, info = self.search(req, checkpoint=publish_search if checkpoint is not None else None)
         graph_on = resolve_graph(req)
-        extra = self.expand(seeds, req, graph_on)
+        extra = self.expand(seeds, req, graph_on, issues=info["degraded"])
         return self._pack(req, seeds, extra, info, graph_on=graph_on, source_ages=self.store.source_ages())
 
     def _pack(self, req, seeds, extra, info, *, graph_on, source_ages):
@@ -385,6 +414,15 @@ class Engine:
             "packed": "\n\n".join(parts),
             "manifest": {
                 "query": req.query, "terms": info["terms"], "tokens": tokens, "budget": req.budget_tokens,
+                "status": (
+                    "degraded"
+                    if "memory_policy_degraded" in info["degraded"]
+                    else "ambiguous"
+                    if "memory_policy_ambiguous" in info["degraded"]
+                    else "verified"
+                    if used
+                    else "not_found"
+                ),
                 "items": used, "nothing_relevant": not used,
                 **{k: v for k, v in counts.items()},
                 "graph_enabled": graph_on,

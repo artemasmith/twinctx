@@ -18,13 +18,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/artemasmith/twinctx/experimental/replica/policy"
 	_ "github.com/mattn/go-sqlite3"
 )
 
 // Store the text once. Keep conflicting versions in the derived table so
 // that the visibility check also considers versions that did not MATCH.
 const indexSchema = `
-CREATE TABLE IF NOT EXISTS checkpoint(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT);
+CREATE TABLE IF NOT EXISTS policy_checkpoint(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT);
+CREATE TABLE IF NOT EXISTS visibility(hash TEXT PRIMARY KEY, start INTEGER NOT NULL, stop INTEGER NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS docs(
  hash TEXT NOT NULL UNIQUE, id TEXT NOT NULL, text TEXT NOT NULL,
  project TEXT NOT NULL, expires INTEGER, replaces TEXT NOT NULL);
@@ -38,34 +40,44 @@ CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON docs BEGIN
  INSERT INTO words(words,rowid,text) VALUES('delete',old.rowid,old.text);
 END;`
 
+const matchingDocs = `
+FROM words JOIN docs d ON d.rowid=words.rowid LEFT JOIN visibility v ON v.hash=d.hash
+WHERE words MATCH ?1 AND (?2='' OR d.project=?2)
+ AND (?2<>'' OR d.project NOT IN ('owner-card-v1','owner-dialog-v1','owner-archive-v1'))`
+
 const rankedSearch = `
-SELECT d.id,CASE WHEN d.hash GLOB 'vault:*' THEN snippet(words,0,'','',' … ',48) ELSE d.text END,d.project FROM words JOIN docs d ON d.rowid=words.rowid
-WHERE words MATCH ?1 AND (?5 OR d.hash NOT GLOB 'vault:*') AND (?2='' OR d.project=?2)
- AND (?2<>'' OR d.project NOT IN ('owner-card-v1','owner-dialog-v1','owner-archive-v1'))
- AND (d.expires IS NULL OR d.expires>?3)
- AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.id=d.id AND (x.hash GLOB 'vault:*')=(d.hash GLOB 'vault:*') AND x.rowid<>d.rowid)
- AND NOT EXISTS (SELECT 1 FROM docs x WHERE x.replaces<>'' AND x.replaces=d.id AND d.hash NOT GLOB 'vault:*'
-   AND NOT EXISTS (SELECT 1 FROM docs y WHERE y.id=x.id AND y.hash NOT GLOB 'vault:*' AND y.rowid<>x.rowid))
+SELECT d.id,CASE WHEN d.hash GLOB 'vault:*' THEN snippet(words,0,'','',' … ',48) ELSE d.text END,d.project,d.hash GLOB 'vault:*' ` + matchingDocs + `
+ AND ((?5 AND d.hash GLOB 'vault:*') OR (v.status='verified' AND v.start<=?3 AND ?3<v.stop))
 ORDER BY CASE WHEN ?2='owner-dialog-v1' THEN d.id END DESC,rank,d.id LIMIT ?4`
 
 var indexTokens = regexp.MustCompile(`[\pL\pN]+`)
 
 func search(dir, query, project string, limit int) ([]Fact, error) {
+	hits, _, err := searchAt(dir, query, project, limit, time.Now().UnixMicro())
+	return hits, err
+}
+
+func searchAt(dir, query, project string, limit int, at int64) ([]Fact, string, error) {
 	hits := []Fact{}
 	terms := indexTokens.FindAllString(query, -1)
 	if len(terms) == 0 {
-		return hits, nil
+		return hits, "not_found", nil
 	}
 	// Only literal terms, even if the user types FTS syntax.
 	match := `"` + strings.Join(terms, `" "`) + `"`
-	return searchIndex(dir, project, limit, func(*sql.DB) (string, error) { return match, nil })
+	return searchIndexAt(dir, project, limit, at, func(*sql.DB) (string, error) { return match, nil })
 }
 
 func searchIndex(dir, project string, limit int, buildMatch func(*sql.DB) (string, error)) ([]Fact, error) {
+	hits, _, err := searchIndexAt(dir, project, limit, time.Now().UnixMicro(), buildMatch)
+	return hits, err
+}
+
+func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sql.DB) (string, error)) ([]Fact, string, error) {
 	hits := []Fact{}
 	db, err := openIndex(dir)
 	if err != nil {
-		return nil, err
+		return nil, "degraded", err
 	}
 	defer db.Close()
 	for attempt := 0; attempt < 3; attempt++ {
@@ -75,25 +87,57 @@ func searchIndex(dir, project string, limit int, buildMatch func(*sql.DB) (strin
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, "degraded", err
 	}
 	match, err := buildMatch(db)
 	if err != nil || match == "" {
-		return hits, err
+		if err != nil {
+			return nil, "degraded", err
+		}
+		return hits, "not_found", nil
 	}
-	rows, err := db.Query(rankedSearch, match, project, time.Now().UnixNano(), limit, vaultEnabled(dir))
+	// This handle owns a single connection. Use a deferred read transaction
+	// (db.Begin would take the immediate writer lock) for hits and their status.
+	if _, err = db.Exec("BEGIN DEFERRED"); err != nil {
+		return nil, "degraded", err
+	}
+	defer db.Exec("ROLLBACK")
+	hasSource := false
+	rows, err := db.Query(rankedSearch, match, project, at, limit, vaultEnabled(dir))
 	if err != nil {
-		return nil, err
+		return nil, "degraded", err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var hit Fact
-		if err = rows.Scan(&hit.ID, &hit.Text, &hit.ProjectID); err != nil {
-			return nil, err
+		var vault bool
+		if err = rows.Scan(&hit.ID, &hit.Text, &hit.ProjectID, &vault); err != nil {
+			return nil, "degraded", err
 		}
+		hasSource = hasSource || vault
 		hits = append(hits, hit)
 	}
-	return hits, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, "degraded", err
+	}
+	// Conflicts must be visible even when valid hits exhaust the limit.
+	var problem string
+	err = db.QueryRow(`SELECT COALESCE(v.status,'degraded') `+matchingDocs+`
+ AND d.hash NOT GLOB 'vault:*' AND (v.status IS NULL OR v.status!='verified')
+ ORDER BY COALESCE(v.status,'degraded') DESC LIMIT 1`, match, project).Scan(&problem)
+	if err == nil {
+		return hits, problem, nil
+	}
+	if err != sql.ErrNoRows {
+		return nil, "degraded", err
+	}
+	if len(hits) == 0 {
+		return hits, "not_found", nil
+	}
+	if hasSource {
+		return hits, "source_found", nil
+	}
+	return hits, "verified", nil
 }
 
 var errSourcesChanged = errors.New("replica changed while indexing")
@@ -115,7 +159,7 @@ func sourceStamp(path string) (string, error) {
 func refreshIndex(db *sql.DB, dir string) error {
 	// Avoid acquiring the writer lock while a background vault refresh commits.
 	var priorState, priorBox string
-	if db.QueryRow("SELECT snapshot,journal FROM checkpoint WHERE singleton=1").Scan(&priorState, &priorBox) == nil {
+	if db.QueryRow("SELECT snapshot,journal FROM policy_checkpoint WHERE singleton=1").Scan(&priorState, &priorBox) == nil {
 		state, e := sourceStamp(filepath.Join(dir, "state.json"))
 		box, f := sourceStamp(filepath.Join(dir, "outbox.jsonl"))
 		if e == nil && f == nil && state == priorState && box == priorBox {
@@ -137,7 +181,7 @@ func refreshIndex(db *sql.DB, dir string) error {
 		return err
 	}
 	var oldSnapshot, oldJournal string
-	err = tx.QueryRow("SELECT snapshot,journal FROM checkpoint WHERE singleton=1").Scan(&oldSnapshot, &oldJournal)
+	err = tx.QueryRow("SELECT snapshot,journal FROM policy_checkpoint WHERE singleton=1").Scan(&oldSnapshot, &oldJournal)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
@@ -170,6 +214,9 @@ func refreshIndex(db *sql.DB, dir string) error {
 			return err
 		}
 	}
+	if err = updateWindows(tx, state.Records); err != nil {
+		return err
+	}
 	if err = applyDelta(tx, state.Records); err != nil {
 		return err
 	}
@@ -179,7 +226,7 @@ func refreshIndex(db *sql.DB, dir string) error {
 	if next, e := sourceStamp(boxPath); e != nil || journal != next {
 		return errSourcesChanged
 	}
-	if _, err = tx.Exec("INSERT OR REPLACE INTO checkpoint VALUES(1,?,?)", snapshot, journal); err != nil {
+	if _, err = tx.Exec("INSERT OR REPLACE INTO policy_checkpoint VALUES(1,?,?)", snapshot, journal); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -215,6 +262,58 @@ func addJournal(path string, records map[string]json.RawMessage) error {
 		records[fmt.Sprintf("%x", sha256.Sum256(b))] = b
 	}
 	return scanner.Err()
+}
+
+// Recompute windows across all projects before applyDelta consumes the map.
+// Only changed windows and changed content touch the persistent index.
+func updateWindows(tx *sql.Tx, records map[string]json.RawMessage) error {
+	all := make([]policy.Record, 0, len(records))
+	for hash, raw := range records {
+		var r policy.Record
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		r.Hash = hash
+		all = append(all, r)
+	}
+	windows := policy.Compile(all)
+	rows, err := tx.Query("SELECT hash,start,stop,status FROM visibility")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var removed []string
+	for rows.Next() {
+		var key string
+		var w policy.Window
+		if err := rows.Scan(&key, &w.Start, &w.End, &w.Status); err != nil {
+			return err
+		}
+		if next, ok := windows[key]; !ok {
+			removed = append(removed, key)
+		} else if next == w {
+			delete(windows, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, key := range removed {
+		if _, err := tx.Exec("DELETE FROM visibility WHERE hash=?", key); err != nil {
+			return err
+		}
+	}
+	stmt, err := tx.Prepare("INSERT OR REPLACE INTO visibility VALUES(?,?,?,?)")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for key, w := range windows {
+		if _, err := stmt.Exec(key, w.Start, w.End, w.Status); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Consume the snapshot map, touching the FTS index only for changed rows.
@@ -258,15 +357,7 @@ func applyDelta(tx *sql.Tx, records map[string]json.RawMessage) error {
 		if err = json.Unmarshal(raw, &d); err != nil || d.ID == "" {
 			return errors.New("invalid indexed fact")
 		}
-		var expires any
-		if d.ValidTo != "" {
-			end, err := time.Parse(time.RFC3339, d.ValidTo)
-			if err != nil {
-				return err
-			}
-			expires = end.UnixNano()
-		}
-		if _, err = insert.Exec(hash, d.ID, d.Text, d.ProjectID, expires, d.Supersedes); err != nil {
+		if _, err = insert.Exec(hash, d.ID, d.Text, d.ProjectID, nil, d.Supersedes); err != nil {
 			return err
 		}
 	}

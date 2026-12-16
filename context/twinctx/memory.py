@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import contracts
+from .time_policy import instant
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,8 @@ class MemoryDraft:
 
 def build_memory_atom(draft: MemoryDraft) -> contracts.Atom:
     """Atom из черновика: идентичность, время и умолчания вычисляются в одном месте."""
+    if draft.valid_from:
+        instant(draft.valid_from)
     ts = contracts.now()
     src = f"memory/{draft.about or 'general'}"
     return contracts.Atom(

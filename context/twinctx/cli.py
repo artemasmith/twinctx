@@ -29,6 +29,7 @@ from .embed import from_env
 from .engine import AssembleRequest, Engine, env_min_cosine
 from .ingest import Indexer
 from .memory import MemoryDraft, remember
+from .time_policy import instant
 
 HOME = Path(os.environ.get("HARNESS_HOME", Path.home() / "harness"))
 
@@ -377,6 +378,12 @@ def main():
         x.set_defaults(fn=fn)
     sub.add_parser("stats").set_defaults(fn=lambda a: print(json.dumps(open_store().stats(), ensure_ascii=False)))
     a = ap.parse_args()
+    for flag in ("as_of", "valid_from"):
+        if value := getattr(a, flag, ""):
+            try:
+                instant(value)
+            except ValueError as exc:
+                ap.error(f"--{flag.replace('_', '-')}: {exc}")
     a.fn(a)
 
 
