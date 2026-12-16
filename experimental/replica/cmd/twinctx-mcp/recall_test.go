@@ -77,7 +77,7 @@ func runHook(t *testing.T, dir, client string, ev object, bin string) string {
 func TestRecallClients(t *testing.T) {
 	dir := readyReplica(t)
 	bin := filepath.Join(t.TempDir(), "twinctx-mcp")
-	runCLI(t, "go", "build", "-tags", "sqlite_fts5", "-o", bin, ".")
+	buildTestServer(t, bin)
 	before := read(t, dir, "state.json")
 	for _, client := range []string{"codex", "hermes"} {
 		if got := runHook(t, dir, client, hookEvent(client, recallQuestion), bin); !strings.Contains(got, "XQ459") {

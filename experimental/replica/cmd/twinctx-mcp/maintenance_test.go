@@ -22,7 +22,7 @@ type maintenanceView struct {
 func maintenanceBin(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "twinctx-mcp")
-	runCLI(t, "go", "build", "-tags", "sqlite_fts5", "-o", bin, ".")
+	buildTestServer(t, bin)
 	return bin
 }
 

@@ -22,7 +22,7 @@ type vaultFixture struct {
 func newVault(t *testing.T) vaultFixture {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "twinctx-mcp")
-	runCLI(t, "go", "build", "-tags", "sqlite_fts5", "-o", bin, ".")
+	buildTestServer(t, bin)
 	dir, root := readyReplica(t), t.TempDir()
 	put(t, dir, "vault.json", encode(t, object{"root": root}))
 	return vaultFixture{connect(t, dir, bin), bin, root}
