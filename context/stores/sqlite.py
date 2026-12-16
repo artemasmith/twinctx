@@ -6,7 +6,6 @@ is the truth and memory atoms are written through to it at add time (RPO ≈ 0),
 an index in the full sense. WAL + busy_timeout: several processes of the owning zone share the
 file; writers serialise on the same host.
 """
-import datetime as dt
 import json
 import os
 import sqlite3
@@ -21,6 +20,8 @@ from twinctx.contracts import (
     COLS,
     now,
 )
+
+from twinctx.time_policy import instant as _instant
 
 from .memory_history import family_query
 
@@ -67,15 +68,12 @@ def default_db_path() -> Path:
     return Path(os.environ.get("TWINCTX_DB", home / "data" / "context" / "twinctx.db"))
 
 
-def _instant(value: str) -> dt.datetime:
-    if len(value) == 10:
-        return dt.datetime.combine(
-            dt.date.fromisoformat(value), dt.time(), dt.timezone.utc
-        )
-    point = dt.datetime.fromisoformat(value)
-    if point.tzinfo is None:
-        raise ValueError("memory timestamp requires a timezone")
-    return point
+def _utc(value: str) -> str | None:
+    try:
+        return _instant(value).isoformat(timespec="microseconds")
+    except ValueError:
+        # Malformed imported bounds are never eligible neighbours.
+        return None
 
 
 def _same_request(old: Atom, new: Atom) -> bool:
@@ -94,6 +92,7 @@ class SqliteStore:
         self.db = sqlite3.connect(str(path), check_same_thread=False, uri=ro, timeout=30)
         self._memory_thread_lock = threading.RLock()
         self.db.row_factory = sqlite3.Row
+        self.db.create_function("utc_time", 1, _utc, deterministic=True)
         self._pragma("pragma busy_timeout=30000")   # multi-process writers on one host: wait, don't fail
         self._pragma("pragma journal_mode=WAL")     # readers never block the writer and vice versa
         self._pragma("pragma synchronous=NORMAL")   # durable across app crashes; power loss risks one checkpoint
@@ -222,6 +221,7 @@ class SqliteStore:
 
     def close_memory(self, atom_id: str, valid_to: str) -> None:
         """Close a memory atom's validity without a successor (the plugin's 'remove' action)."""
+        _instant(valid_to)
         if os.environ.get('TWINCTX_EXPERIMENTAL_MEMORY_PROTOCOL') == '1':
             from .memory_closure_protocol import close_memory_offline
             with self._memory_thread_lock:
@@ -347,16 +347,19 @@ class SqliteStore:
         """Ranked, bounded edges per seed (ContextOS C6): top-K by weight, deterministic tie-break.
         Validity (edge and target atom), project and dangling-target checks happen in SQL, not
         after the fetch (A6). Both directions are returned; `nb` is the neighbour atom id."""
-        as_of = as_of or now()
+        as_of = _instant(as_of or now()).isoformat(timespec="microseconds")
         out = []
         for i in ids:
-            sql = ("select case when src=:i then dst else src end nb, src, dst, kind, weight, "
-                   "project, provenance, basis, owner "
-                   "from edges where (src=:i or dst=:i) "
-                   "and (valid_from is null or valid_from='' or valid_from <= :as_of) "
-                   "and (valid_to is null or valid_to='' or valid_to > :as_of) "
-                   "and exists (select 1 from atoms a where a.id = edges.dst "
-                   "  and (a.valid_to is null or a.valid_to='' or a.valid_to > :as_of)) ")
+            sql = (
+                "select case when src=:i then dst else src end nb, src, dst, kind, weight, "
+                "project, provenance, basis, owner "
+                "from edges where (src=:i or dst=:i) "
+                "and (valid_from is null or valid_from='' or utc_time(valid_from) <= :as_of) "
+                "and (valid_to is null or valid_to='' or utc_time(valid_to) > :as_of) "
+                "and exists (select 1 from atoms a where a.id = case when src=:i then dst else src end "
+                "  and (a.valid_from is null or a.valid_from='' or utc_time(a.valid_from) <= :as_of) "
+                "  and (a.valid_to is null or a.valid_to='' or utc_time(a.valid_to) > :as_of)) "
+            )
             params: dict = {"i": i, "as_of": as_of, "lim": per_seed}
             if project:
                 sql += "and project = :project "

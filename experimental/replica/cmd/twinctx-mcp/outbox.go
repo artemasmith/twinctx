@@ -16,6 +16,10 @@ import (
 )
 
 func remember(dir, text, project string) (string, error) {
+	return rememberVersion(dir, text, project, nil)
+}
+
+func rememberVersion(dir, text, project string, meta map[string]string) (string, error) {
 	if reservedMemory(project) {
 		return "", errors.New("reserved memory project")
 	}
@@ -27,6 +31,9 @@ func remember(dir, text, project string) (string, error) {
 	fields := map[string]string{"id": id, "text": text}
 	if project != "" {
 		fields["project_id"] = project
+	}
+	for k, v := range meta {
+		fields[k] = v
 	}
 	return appendRecord(dir, fields)
 }

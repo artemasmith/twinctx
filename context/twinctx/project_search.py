@@ -13,7 +13,6 @@ Dependencies: twinctx, Vault и локальный HTTP QMD без прокси 
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
 import re
@@ -25,7 +24,12 @@ from time import monotonic
 from twinctx.engine import AssembleRequest
 from twinctx.ingest import sha1, split_md
 from twinctx.text import query_terms, words
-from twinctx.vault_projects import active_revision, normalize_project, read_document, scan_projects
+from twinctx.vault_projects import (
+    active_revision,
+    normalize_project,
+    read_document,
+    scan_projects,
+)
 
 logger = logging.getLogger(__name__)
 _DEADLINE_SECONDS = 8.0
@@ -42,6 +46,7 @@ _BUSY = "Поиск по проекту занят. Попробуй ещё ра
 
 def _qmd_search(project: str, query: str, timeout: float) -> list[dict]:
     from .qmd_client import hits
+
     return hits("/vsearch", {"project": project, "q": query}, timeout)
 
 
@@ -74,7 +79,12 @@ def _quote(query: str, raw: bytes, path: str) -> tuple[str, str] | None:
     return excerpt, f"vault/{path}:{start}-{end}"
 
 
-def answer_project(
+def answer_project(project: str, query: str, **kwargs) -> str:
+    """Keep the text-only interface for existing project clients."""
+    return project_result(project, query, **kwargs)["answer"]
+
+
+def project_result(
     project: str,
     query: str,
     *,
@@ -82,10 +92,18 @@ def answer_project(
     vault_root: Path,
     qmd_search=None,
     admitted_at: float | None = None,
-) -> str:
+) -> dict[str, str]:
     start = admitted_at if admitted_at is not None else monotonic()
     route = "twinctx"
     status = "primary_failed"
+
+    def reply(code: str, answer: str, source: str = "") -> dict[str, str]:
+        nonlocal status
+        status = code
+        result = {"status": code, "answer": answer}
+        if source:
+            result["source"] = f"vault/{source}"
+        return result
 
     def remaining() -> float:
         seconds = start + _DEADLINE_SECONDS - monotonic()
@@ -95,37 +113,57 @@ def answer_project(
 
     if not _SLOTS.acquire(blocking=False):
         logger.info("project_search route=none outcome=busy")
-        return _BUSY
+        return reply("degraded", _BUSY)
     try:
-        if normalize_project(project) != project or not query.strip() or len(query) > 500:
+        if (
+            normalize_project(project) != project
+            or not query.strip()
+            or len(query) > 500
+        ):
             status = "invalid_query"
-            return _EMPTY
+            return reply("not_found", _EMPTY)
         remaining()
         status = "revision_uncertain"
         documents = scan_projects(vault_root, checkpoint=remaining)
-        documents = {path: doc for path, doc in documents.items() if doc.project == project}
+        documents = {
+            path: doc for path, doc in documents.items() if doc.project == project
+        }
         status = "primary_failed"
         atoms, info = search(
-            AssembleRequest(query=query, corpora=["vault"], include_memory=False, graph=False, k=_PRIMARY_LIMIT,
-                            allowed_sources=tuple(f"vault/{path}" for path in documents))
+            AssembleRequest(
+                query=query,
+                corpora=["vault"],
+                include_memory=False,
+                graph=False,
+                k=_PRIMARY_LIMIT,
+                allowed_sources=tuple(f"vault/{path}" for path in documents),
+            )
         )
         remaining()
-        if set(info["degraded"]) - {"vector_ranker_unavailable", "embedding_unavailable", "bm25_only", "vec_mmap", "no_vectors_indexed"}:
-            return _PRIMARY
+        if set(info["degraded"]) - {
+            "vector_ranker_unavailable",
+            "embedding_unavailable",
+            "bm25_only",
+            "vec_mmap",
+            "no_vectors_indexed",
+        }:
+            return reply("degraded", _PRIMARY)
         status = "revision_uncertain"
         candidates = {}
         for atom in atoms:
             if atom.source.startswith("vault/") and atom.source[6:] in documents:
-                candidates.setdefault(atom.source[6:], info.get("source_sha1", {}).get(atom.source))
+                candidates.setdefault(
+                    atom.source[6:], info.get("source_sha1", {}).get(atom.source)
+                )
         if not candidates:
             # A saturated ranked list means we cannot establish an empty search
             # for this project. Do not use the fallback for that partial result.
             if atoms:
                 status = "primary_truncated"
-                return _PRIMARY
+                return reply("degraded", _PRIMARY)
             if qmd_search is None:
                 if os.environ.get("TWINCTX_QMD_ENABLED") != "1":
-                    return _EMPTY
+                    return reply("not_found", _EMPTY)
                 qmd_search = _qmd_search
             route = "qmd"
             status = "qmd_failed"
@@ -137,13 +175,14 @@ def answer_project(
                 path = hit["path"]
                 if path not in documents or hit["sha256"] != documents[path].sha256:
                     status = "revision_uncertain"
-                    return _UNCERTAIN
+                    return reply("ambiguous", _UNCERTAIN)
                 candidates[path] = None
 
         status = "empty"
         if not candidates:
-            return _EMPTY
+            return reply("not_found", _EMPTY)
         status = "revision_uncertain"
+        possible = ""
         for path, indexed_sha in candidates.items():
             remaining()
             original = read_document(vault_root, path)
@@ -159,32 +198,57 @@ def answer_project(
                 continue
             result = _quote(query, raw, active)
             if result is None and route != "qmd":
-                continue
+                terms = query_terms(query)
+                if not terms or not any(
+                    _overlap(terms, heading or "") == len(terms)
+                    for heading in re.findall(
+                        r"^ {0,3}#{1,6}[ \t]+(.+)$", raw.decode(), re.MULTILINE
+                    )
+                ):
+                    continue
             # Re-read the project's source map after selection. Renames, new
             # successors and edits during lookup invalidate the decision.
             refreshed = scan_projects(vault_root, checkpoint=remaining)
-            if documents != {name: doc for name, doc in refreshed.items() if doc.project == project}:
-                return _UNCERTAIN
+            if documents != {
+                name: doc for name, doc in refreshed.items() if doc.project == project
+            }:
+                return reply("ambiguous", _UNCERTAIN)
             remaining()
-            status = "verified"
             if result is None:
-                return f"Возможный источник по смыслу: vault/{active}. Цитата для ответа не найдена."
+                possible = possible or active
+                continue
             excerpt, provenance = result
-            return f"«{excerpt}» [{provenance}]"
-        return _UNCERTAIN
+            return reply("verified", f"«{excerpt}» [{provenance}]", active)
+        if possible:
+            label = (
+                "Возможный источник по смыслу"
+                if route == "qmd"
+                else "Совпадение в заголовке"
+            )
+            return reply(
+                "source_found",
+                f"{label}: vault/{possible}. Цитата для ответа не найдена.",
+                possible,
+            )
+        return reply("ambiguous", _UNCERTAIN)
     except TimeoutError:
         status = "deadline"
-        return _TIMEOUT
+        return reply("degraded", _TIMEOUT)
     except urllib.error.HTTPError as error:
         if error.code == 504:
             status = "deadline"
-            return _TIMEOUT
+            return reply("degraded", _TIMEOUT)
         status = "qmd_busy" if error.code == 429 else "qmd_failed"
-        return _BUSY if error.code == 429 else _QMD
+        return reply("degraded", _BUSY if error.code == 429 else _QMD)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         if status == "primary_failed":
-            return _PRIMARY
-        return _QMD if status == "qmd_failed" else _UNCERTAIN
+            return reply("degraded", _PRIMARY)
+        return reply("degraded", _QMD if status == "qmd_failed" else _UNCERTAIN)
     finally:
         _SLOTS.release()
-        logger.info("project_search route=%s outcome=%s elapsed_ms=%d",route,status,(monotonic()-start)*1000)
+        logger.info(
+            "project_search route=%s outcome=%s elapsed_ms=%d",
+            route,
+            status,
+            (monotonic() - start) * 1000,
+        )

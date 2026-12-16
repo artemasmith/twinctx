@@ -295,3 +295,40 @@ def test_semantic_hit_without_shared_terms_returns_source(tmp_path, monkeypatch)
         fallback.assert_called_once()
     finally:
         store.db.close()
+
+
+def test_project_result_distinguishes_heading_and_evidence(tmp_path):
+    path = write_document(
+        tmp_path,
+        "retention.md",
+        "# Backup retention\n\nKeep database backups for forty-five days.",
+    )
+    atom = Atom(
+        id="retention",
+        source="vault/retention.md",
+        corpus="vault",
+        text="Backup retention",
+    )
+    index = {
+        "degraded": [],
+        "source_sha1": {atom.source: project_search.sha1(path.read_bytes())},
+    }
+
+    def lookup(query, primary=lambda request: ([atom], index)):
+        return project_search.project_result(
+            PROJECT,
+            query,
+            search=primary,
+            vault_root=tmp_path,
+            qmd_search=lambda *_: [],
+        )
+
+    source = lookup("Backup retention")
+    assert source["status"] == "source_found" and source["source"] == atom.source
+    assert "«" not in source["answer"] and atom.source in source["answer"]
+    verified = lookup("database backups")
+    assert verified["status"] == "verified" and "forty-five days" in verified["answer"]
+    assert lookup("missing", empty_search)["status"] == "not_found"
+    assert lookup("missing", Mock(side_effect=OSError()))["status"] == "degraded"
+    path.write_text(path.read_text() + "changed")
+    assert lookup("Backup retention")["status"] == "ambiguous"

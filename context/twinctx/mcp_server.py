@@ -23,7 +23,7 @@ from .connectors import is_raw_telegram_source
 from .contracts import now
 from .engine import AssembleRequest
 from .limits import check_budget_tokens, check_k, check_memory_text, check_read_limits
-from .qmd_memory import is_current
+from .time_policy import active_ids, instant
 from .memory import MemoryDraft, remember
 
 try:  # MCP SDK 2.x
@@ -50,13 +50,22 @@ def _log(tool: str, **kw) -> None:
         with USAGE.open("a", encoding="utf-8") as f:
             f.write(
                 json.dumps(
-                    {"ts": now(), "tool": tool, "agent": os.environ.get("HARNESS_AGENT", "?"), **kw}, ensure_ascii=False
+                    {
+                        "ts": now(),
+                        "tool": tool,
+                        "agent": os.environ.get("HARNESS_AGENT", "?"),
+                        **kw,
+                    },
+                    ensure_ascii=False,
                 )
                 + "\n"
             )
     except OSError as error:
         logger.warning(
-            "twinctx usage log unavailable tool=%s errno=%s degraded=%s", tool, error.errno, kw.get("degraded", [])
+            "twinctx usage log unavailable tool=%s errno=%s degraded=%s",
+            tool,
+            error.errno,
+            kw.get("degraded", []),
         )
 
 
@@ -65,8 +74,25 @@ def context_project_search(project: str, query: str) -> str:
     """Find a current Markdown source in one named project. Uses the optional QMD fallback for semantic matches."""
     from .project_search import answer_project
 
-    return answer_project(project, query, search=_engine.search,
-                          vault_root=Path(os.environ.get("VAULT_DIR", HOME / "vault")))
+    return answer_project(
+        project,
+        query,
+        search=_engine.search,
+        vault_root=Path(os.environ.get("VAULT_DIR", HOME / "vault")),
+    )
+
+
+@server.tool()
+def context_project_search_result(project: str, query: str) -> dict[str, str]:
+    """Return status, answer and an optional current Vault source. Only verified includes a quote."""
+    from .project_search import project_result
+
+    return project_result(
+        project,
+        query,
+        search=_engine.search,
+        vault_root=Path(os.environ.get("VAULT_DIR", HOME / "vault")),
+    )
 
 
 @server.tool()
@@ -110,19 +136,36 @@ def context_assemble(
         degraded=m["degraded"],
     )
     summary = {
-        k: m[k] for k in ("tokens", "budget", "nothing_relevant", "degraded", "graph_enabled", "graph_expanded_count")
+        k: m[k]
+        for k in (
+            "tokens",
+            "budget",
+            "nothing_relevant",
+            "degraded",
+            "graph_enabled",
+            "graph_expanded_count",
+        )
     }
     summary.update({k: v for k, v in m.items() if k.startswith("filtered_")})
+    if "status" in m:
+        summary["status"] = m["status"]
     if "ranked_candidates" in m:
         summary["ranked_candidates"] = m["ranked_candidates"]
-    summary["sources"] = [f"{i['source']}:{i['lines'][0]}-{i['lines'][1]}" for i in m["items"]]
+    summary["sources"] = [
+        f"{i['source']}:{i['lines'][0]}-{i['lines'][1]}" for i in m["items"]
+    ]
     if res["packed"]:
         body = res["packed"]
     elif m["nothing_relevant"]:
         body = "NOTHING RELEVANT in the index for this query."
     else:
         body = "CONTEXT SEARCH INTERRUPTED. See degraded in the manifest."
-    return body + "\n\n<manifest>" + json.dumps(summary, ensure_ascii=False) + "</manifest>"
+    return (
+        body
+        + "\n\n<manifest>"
+        + json.dumps(summary, ensure_ascii=False)
+        + "</manifest>"
+    )
 
 
 @server.tool()
@@ -151,18 +194,29 @@ def context_search(query: str, k: int = 8) -> list[dict]:
 
 
 @server.tool()
-def context_read(source: str, start_line: int = 0, end_line: int = 0, max_chars: int = 8000, as_of: str = "") -> str:
+def context_read(
+    source: str,
+    start_line: int = 0,
+    end_line: int = 0,
+    max_chars: int = 8000,
+    as_of: str = "",
+) -> str:
     """Chunks of one source (as returned by search/assemble), optionally limited to a line range.
     Output is capped at max_chars: a truncation marker names the next line to continue from —
     a silently truncated read makes the model answer from a partial source (and lie about it)."""
     started = time.monotonic()
     check_read_limits(max_chars, start_line, end_line)
+    if as_of:
+        instant(as_of)
     atoms = [] if is_raw_telegram_source(source) else _store.by_source(source)
     if source.startswith("memory/"):
-        at = as_of or now()
-        atoms = [a for a in atoms if a.kind != "memory" or is_current(_store, a, at)]
+        visible = active_ids(_store, atoms, as_of or now())
+        atoms = [a for a in atoms if a.kind != "memory" or a.id in visible]
     parts = [
-        a for a in atoms if (not start_line or a.end_line >= start_line) and (not end_line or a.start_line <= end_line)
+        a
+        for a in atoms
+        if (not start_line or a.end_line >= start_line)
+        and (not end_line or a.start_line <= end_line)
     ]
     shown, used, last_end = [], 0, 0
     for a in parts:
@@ -173,7 +227,13 @@ def context_read(source: str, start_line: int = 0, end_line: int = 0, max_chars:
         used += len(block)
         last_end = a.end_line
     truncated = len(shown) < len(parts)
-    _log("read", chunks=len(parts), shown=len(shown), truncated=truncated, ms=int((time.monotonic() - started) * 1000))
+    _log(
+        "read",
+        chunks=len(parts),
+        shown=len(shown),
+        truncated=truncated,
+        ms=int((time.monotonic() - started) * 1000),
+    )
     out = "\n\n".join(shown) or f"no such source: {source}"
     if truncated:
         out += (
@@ -188,15 +248,31 @@ def context_related(source: str, k: int = 10) -> list[dict]:
     """Notes linked from or to this source (explicit wikilinks/markdown links), strongest first."""
     started = time.monotonic()
     check_k(k)
-    ids = [] if is_raw_telegram_source(source) else [a.id for a in _store.by_source(source)]
+    ids = (
+        []
+        if is_raw_telegram_source(source)
+        else [a.id for a in _store.by_source(source)]
+    )
     edges = _store.neighbors(ids, k)
     got = _store.get([edge["nb"] for edge in edges])
     seen, out = set(), []
     for edge in sorted(edges, key=lambda edge: -edge["weight"]):
         a = got.get(edge["nb"])
-        if a and not is_raw_telegram_source(a.source) and a.source not in seen and a.source != source:
+        if (
+            a
+            and not is_raw_telegram_source(a.source)
+            and a.source not in seen
+            and a.source != source
+        ):
             seen.add(a.source)
-            out.append({"source": a.source, "title": a.title, "kind": edge["kind"], "weight": edge["weight"]})
+            out.append(
+                {
+                    "source": a.source,
+                    "title": a.title,
+                    "kind": edge["kind"],
+                    "weight": edge["weight"],
+                }
+            )
     _log("related", items=len(out), ms=int((time.monotonic() - started) * 1000))
     return out[:k]
 
@@ -213,7 +289,11 @@ def context_remember(text: str, about: str = "", supersedes: str = "") -> str:
         get_embedder=_engine.memory_embedder,
         refresh_cache=lambda: setattr(_engine, "_rows", None),
     )
-    _log("remember", supersedes=bool(supersedes), ms=int((time.monotonic() - started) * 1000))
+    _log(
+        "remember",
+        supersedes=bool(supersedes),
+        ms=int((time.monotonic() - started) * 1000),
+    )
     return atom_id_
 
 
@@ -227,7 +307,11 @@ def context_state() -> str:
         out.append(hot.read_text()[:4000])  # 14.11: raw; masking is the DLP gateway job
     for f in sorted((HOME / "workspace").glob("*/.tasks/*.yaml")):
         head = f.read_text(errors="ignore")[:1500]
-        if "status: in_progress" in head or "status: verify" in head or "status: blocked" in head:
+        if (
+            "status: in_progress" in head
+            or "status: verify" in head
+            or "status: blocked" in head
+        ):
             out.append(f"## {f.parent.parent.name}/{f.name}\n{head}")
     _log("state", ms=int((time.monotonic() - started) * 1000))
     return "\n\n".join(out) or "no state recorded"
