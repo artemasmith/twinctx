@@ -25,6 +25,7 @@ import (
 // Store the text once. Keep conflicting versions in the derived table so
 // that the visibility check also considers versions that did not MATCH.
 const indexSchema = `
+CREATE TABLE IF NOT EXISTS memory_quality(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT, marker TEXT, report BLOB);
 CREATE TABLE IF NOT EXISTS policy_checkpoint(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT);
 CREATE TABLE IF NOT EXISTS visibility(hash TEXT PRIMARY KEY, start INTEGER NOT NULL, stop INTEGER NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS docs(
@@ -156,13 +157,69 @@ func sourceStamp(path string) (string, error) {
 	return fmt.Sprintf("%d:%d:%d", fi.Sys().(*syscall.Stat_t).Ino, fi.Size(), fi.ModTime().UnixNano()), nil
 }
 
+func loadRecords(dir string) (map[string]json.RawMessage, error) {
+	statePath, boxPath := filepath.Join(dir, "state.json"), filepath.Join(dir, "outbox.jsonl")
+	snapshot, err := sourceStamp(statePath)
+	if err != nil {
+		return nil, err
+	}
+	journal, err := sourceStamp(boxPath)
+	if err != nil {
+		return nil, err
+	}
+	var state struct{ Records map[string]json.RawMessage }
+	if snapshot != "" {
+		b, err := os.ReadFile(statePath)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(b, &state); err != nil || state.Records == nil {
+			return nil, errors.New("invalid snapshot")
+		}
+		for hash, raw := range state.Records {
+			if fmt.Sprintf("%x", sha256.Sum256(raw)) != hash {
+				return nil, errors.New("snapshot checksum mismatch")
+			}
+		}
+	} else {
+		state.Records = make(map[string]json.RawMessage)
+	}
+	if journal != "" {
+		if err = addJournal(boxPath, state.Records); err != nil {
+			return nil, err
+		}
+	}
+
+	return state.Records, nil
+}
+
+type indexVersion struct{ snapshot, journal, marker string }
+
+func readVersion(dir string) (indexVersion, error) {
+	var v indexVersion
+	for _, file := range []struct {
+		name  string
+		stamp *string
+	}{
+		{"state.json", &v.snapshot}, {"outbox.jsonl", &v.journal}, {"quarantine.json", &v.marker},
+	} {
+		stamp, err := sourceStamp(filepath.Join(dir, file.name))
+		if err != nil {
+			return v, err
+		}
+		*file.stamp = stamp
+	}
+	return v, nil
+}
+
 func refreshIndex(db *sql.DB, dir string) error {
-	// Avoid acquiring the writer lock while a background vault refresh commits.
-	var priorState, priorBox string
-	if db.QueryRow("SELECT snapshot,journal FROM policy_checkpoint WHERE singleton=1").Scan(&priorState, &priorBox) == nil {
-		state, e := sourceStamp(filepath.Join(dir, "state.json"))
-		box, f := sourceStamp(filepath.Join(dir, "outbox.jsonl"))
-		if e == nil && f == nil && state == priorState && box == priorBox {
+	// A legacy reader can advance policy_checkpoint without applying quarantine.
+	// Bind the maintenance report to the exact version actually indexed here.
+	var cached indexVersion
+	const query = "SELECT snapshot,journal,marker FROM memory_quality WHERE singleton=1"
+	if db.QueryRow(query).Scan(&cached.snapshot, &cached.journal, &cached.marker) == nil {
+		current, err := readVersion(dir)
+		if err == nil && current == cached {
 			return nil
 		}
 	}
@@ -171,65 +228,74 @@ func refreshIndex(db *sql.DB, dir string) error {
 		return err
 	}
 	defer tx.Rollback()
-	statePath, boxPath := filepath.Join(dir, "state.json"), filepath.Join(dir, "outbox.jsonl")
-	snapshot, err := sourceStamp(statePath)
+	v, err := readVersion(dir)
 	if err != nil {
 		return err
 	}
-	journal, err := sourceStamp(boxPath)
-	if err != nil {
-		return err
+	var previous indexVersion
+	err = tx.QueryRow(query).Scan(&previous.snapshot, &previous.journal, &previous.marker)
+	if err == nil && previous == v {
+		return tx.Commit()
 	}
-	var oldSnapshot, oldJournal string
-	err = tx.QueryRow("SELECT snapshot,journal FROM policy_checkpoint WHERE singleton=1").Scan(&oldSnapshot, &oldJournal)
+	if err == sql.ErrNoRows {
+		err = tx.QueryRow("SELECT snapshot,journal FROM policy_checkpoint WHERE singleton=1").Scan(&previous.snapshot, &previous.journal)
+	}
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	if (snapshot == "" && oldSnapshot != "") || (journal == "" && oldJournal != "") {
+	if (v.snapshot == "" && previous.snapshot != "") || (v.journal == "" && previous.journal != "") {
 		return errors.New("replica source disappeared")
 	}
-	if err == nil && snapshot == oldSnapshot && journal == oldJournal {
-		return tx.Commit()
-	}
-
-	var state struct{ Records map[string]json.RawMessage }
-	if snapshot != "" {
-		b, err := os.ReadFile(statePath)
-		if err != nil {
-			return err
-		}
-		if err = json.Unmarshal(b, &state); err != nil || state.Records == nil {
-			return errors.New("invalid snapshot")
-		}
-		for hash, raw := range state.Records {
-			if fmt.Sprintf("%x", sha256.Sum256(raw)) != hash {
-				return errors.New("snapshot checksum mismatch")
-			}
-		}
-	} else {
-		state.Records = make(map[string]json.RawMessage)
-	}
-	if journal != "" {
-		if err = addJournal(boxPath, state.Records); err != nil {
-			return err
-		}
-	}
-	if err = updateWindows(tx, state.Records); err != nil {
+	enabled, err := quarantineEnabled(dir)
+	if err != nil {
 		return err
 	}
-	if err = applyDelta(tx, state.Records); err != nil {
+	records, err := loadRecords(dir)
+	if err != nil {
 		return err
 	}
-	if next, e := sourceStamp(statePath); e != nil || snapshot != next {
+	report, windows, err := inspectMemory(records, enabled)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	if err = updateWindows(tx, windows); err != nil {
+		return err
+	}
+	if err = applyDelta(tx, records); err != nil {
+		return err
+	}
+	if next, e := readVersion(dir); e != nil || v != next {
 		return errSourcesChanged
 	}
-	if next, e := sourceStamp(boxPath); e != nil || journal != next {
-		return errSourcesChanged
+	if _, err = tx.Exec("INSERT OR REPLACE INTO memory_quality VALUES(1,?,?,?,?)", v.snapshot, v.journal, v.marker, payload); err != nil {
+		return err
 	}
-	if _, err = tx.Exec("INSERT OR REPLACE INTO policy_checkpoint VALUES(1,?,?)", snapshot, journal); err != nil {
+	if _, err = tx.Exec("INSERT OR REPLACE INTO policy_checkpoint VALUES(1,?,?)", v.snapshot, v.journal); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func currentQuality(dir string) quality {
+	unknown := quality{Status: "unknown"}
+	db, err := openIndex(dir)
+	if err != nil {
+		return unknown
+	}
+	defer db.Close()
+	if refreshIndex(db, dir) != nil {
+		return unknown
+	}
+	var raw []byte
+	var report quality
+	if db.QueryRow("SELECT report FROM memory_quality WHERE singleton=1").Scan(&raw) != nil || json.Unmarshal(raw, &report) != nil || report.Status == "" {
+		return unknown
+	}
+	return report
 }
 
 func addJournal(path string, records map[string]json.RawMessage) error {
@@ -264,19 +330,8 @@ func addJournal(path string, records map[string]json.RawMessage) error {
 	return scanner.Err()
 }
 
-// Recompute windows across all projects before applyDelta consumes the map.
 // Only changed windows and changed content touch the persistent index.
-func updateWindows(tx *sql.Tx, records map[string]json.RawMessage) error {
-	all := make([]policy.Record, 0, len(records))
-	for hash, raw := range records {
-		var r policy.Record
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return err
-		}
-		r.Hash = hash
-		all = append(all, r)
-	}
-	windows := policy.Compile(all)
+func updateWindows(tx *sql.Tx, windows map[string]policy.Window) error {
 	rows, err := tx.Query("SELECT hash,start,stop,status FROM visibility")
 	if err != nil {
 		return err

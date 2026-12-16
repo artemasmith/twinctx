@@ -223,6 +223,7 @@ func respond(dir string, line []byte) object {
 	case "tools/call":
 		result := invoke(dir, req.Params)
 		result["sync"] = syncHealth(dir)
+		result["quality"] = currentQuality(dir)
 		if state := vaultHealth(dir); state != "" {
 			result["vault"] = state
 		}
@@ -259,7 +260,22 @@ func main() {
 	index := flag.Bool("index-vault", false, "refresh local Obsidian notes and links")
 	ingest := flag.Bool("import-memory", false, "import owner memory on stdin")
 	flush := flag.Bool("flush-dialog", false, "deliver pending personal memories")
+	maintenance := flag.String("maintenance", "", "audit, quarantine or restore replica memory")
 	flag.Parse()
+	if *maintenance != "" {
+		if !privateDir(*dir) || *recall != "" || *index || *ingest || *flush || flag.NArg() != 0 {
+			os.Exit(2)
+		}
+		report, err := maintain(*dir, *maintenance)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "twinctx-mcp: maintenance failed")
+			os.Exit(1)
+		}
+		if json.NewEncoder(os.Stdout).Encode(report) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if *recall != "" {
 		runRecall(*dir, *recall, os.Stdin, os.Stdout)
 		return
