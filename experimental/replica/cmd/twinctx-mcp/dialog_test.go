@@ -32,7 +32,7 @@ type dialogFixture struct {
 
 func setupDialog(t *testing.T) *dialogFixture {
 	f := &dialogFixture{t: t, bin: filepath.Join(t.TempDir(), "twinctx-mcp")}
-	runCLI(t, "go", "build", "-tags", "sqlite_fts5", "-o", f.bin, ".")
+	buildTestServer(t, f.bin)
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.server.Close)
 	return f

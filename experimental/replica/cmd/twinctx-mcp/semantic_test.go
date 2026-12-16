@@ -35,7 +35,7 @@ type semanticReply struct {
 func newSemantic(t *testing.T) *semanticFixture {
 	dir := readyReplica(t)
 	f := &semanticFixture{bin: filepath.Join(t.TempDir(), "twinctx-mcp")}
-	runCLI(t, "go", "build", "-tags", "sqlite_fts5", "-o", f.bin, ".")
+	buildTestServer(t, f.bin)
 	var mu sync.Mutex
 	rows := map[string][]object{}
 	const base = "/v3/workspaces/twinctx"

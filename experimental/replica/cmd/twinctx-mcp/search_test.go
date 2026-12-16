@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -343,6 +344,28 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+// Link once per test process. Each client still executes its own binary
+// against an isolated replica, including after the first test cleans up.
+var testServerImage = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "twinctx-test-build-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	bin := filepath.Join(dir, "twinctx-mcp")
+	if out, err := exec.Command("go", "build", "-tags", "sqlite_fts5", "-o", bin, ".").CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("building test MCP: %w: %s", err, out)
+	}
+	return os.ReadFile(bin)
+})
+
+func buildTestServer(t *testing.T, path string) {
+	t.Helper()
+	image, err := testServerImage()
+	must(t, err)
+	must(t, os.WriteFile(path, image, 0700))
+}
+
 func runCLI(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(name, args...)
@@ -360,7 +383,7 @@ func TestExchange(t *testing.T) {
 	syncBin := filepath.Join(root, "twinsync")
 	mcpBin := filepath.Join(root, "twinctx-mcp")
 	runCLI(t, "go", "build", "-o", syncBin, "../twinsync")
-	runCLI(t, "go", "build", "-tags", "sqlite_fts5", "-o", mcpBin, ".")
+	buildTestServer(t, mcpBin)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	runCLI(t, "git", "init", "--bare", "--quiet", remote)
