@@ -20,7 +20,22 @@ case "${1:-all}" in
             *) exit 2 ;;
         esac
         ;;
-    test) go test -tags sqlite_fts5 -race -count=1 -cover ./... ;;
+    test)
+        go test -tags sqlite_fts5 -race -count=1 -cover ./...
+        # The standalone Go module may be distributed without the Python client.
+        if [ -f ../../context/twinctx/cli.py ]; then
+            temp=$(mktemp -d)
+            trap 'rm -f "$temp/twinctx-policy"; rmdir "$temp"' EXIT
+            go build -o "$temp/twinctx-policy" ./cmd/twinctx-policy
+            cd ../..
+            python=python3
+            if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi
+            for resolver in "" "$temp/twinctx-policy"; do
+                TWINCTX_EMBED=none PYTHONPATH="$PWD/context" TWINCTX_POLICY_BIN="$resolver" \
+                    "$python" -B -m pytest -q tests/test_time_policy.py tests/test_project_search.py
+            done
+        fi
+        ;;
     all)
         sh ./check.sh lint
         sh ./check.sh verify

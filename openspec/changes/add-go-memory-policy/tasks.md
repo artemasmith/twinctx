@@ -20,4 +20,4 @@
 
 ## 4. Приёмка, 3 SP
 
-- [ ] 4.1 В cmd/twinctx-mcp/policy_test.go, check.sh, tests и .github/workflows подключить сценарии Memory для `SPEC:policy/memory/compatibility`. **Проверка:** сверить копии OpenSpec в Artharness и TwinCtx, проверить запуск контрактных тестов для каждого PR. Из корня выполнить artharness-spec trace --record --change add-go-memory-policy --tests experimental/replica/cmd/twinctx-mcp/policy_test.go и artharness-spec accept --change add-go-memory-policy --tests experimental/replica/cmd/twinctx-mcp/policy_test.go. Получить PASS приёмки и зелёный Tooling Gate.
+- [ ] 4.1 В cmd/twinctx-mcp/policy_test.go, check.sh и tests подключить сценарии Memory для `SPEC:policy/memory/compatibility`. **Проверка:** сверить копии OpenSpec в Artharness и TwinCtx, проверить запуск контрактных тестов для каждого PR. Из корня выполнить artharness-spec trace --record --change add-go-memory-policy --tests experimental/replica/cmd/twinctx-mcp/policy_test.go и artharness-spec accept --change add-go-memory-policy --tests experimental/replica/cmd/twinctx-mcp/policy_test.go. Получить PASS приёмки и зелёный Tooling Gate.
