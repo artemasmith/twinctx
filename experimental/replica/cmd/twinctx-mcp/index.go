@@ -25,7 +25,7 @@ import (
 // Store the text once. Keep conflicting versions in the derived table so
 // that the visibility check also considers versions that did not MATCH.
 const indexSchema = `
-CREATE TABLE IF NOT EXISTS quality_checkpoint_v2(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT, marker TEXT, report BLOB);
+CREATE TABLE IF NOT EXISTS quality_checkpoint_v3(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT, marker TEXT, report BLOB);
 CREATE TABLE IF NOT EXISTS policy_checkpoint(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT);
 CREATE TABLE IF NOT EXISTS visibility(hash TEXT PRIMARY KEY, start INTEGER NOT NULL, stop INTEGER NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS docs(
@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS docs(
 CREATE TABLE IF NOT EXISTS excluded_memory(hash TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TRIGGER IF NOT EXISTS guard_quarantine BEFORE INSERT ON docs
  WHEN EXISTS(SELECT 1 FROM excluded_memory WHERE hash=new.hash)
+ BEGIN SELECT RAISE(IGNORE); END;
+CREATE TABLE IF NOT EXISTS excluded_tests(hash TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS guard_test_history BEFORE INSERT ON docs
+ WHEN EXISTS(SELECT 1 FROM excluded_tests WHERE hash=new.hash)
  BEGIN SELECT RAISE(IGNORE); END;
 CREATE INDEX IF NOT EXISTS by_id ON docs(id);
 CREATE INDEX IF NOT EXISTS by_replacement ON docs(replaces) WHERE replaces <> '';
@@ -213,6 +217,11 @@ func readVersion(dir string) (indexVersion, error) {
 		}
 		*file.stamp = stamp
 	}
+	tests, e := sourceStamp(filepath.Join(dir, testMarker))
+	if e != nil {
+		return v, e
+	}
+	v.marker += "|" + tests
 	return v, nil
 }
 
@@ -220,7 +229,7 @@ func refreshIndex(db *sql.DB, dir string) error {
 	// A legacy reader can advance policy_checkpoint without applying quarantine.
 	// Bind the maintenance report to the exact version actually indexed here.
 	var cached indexVersion
-	const query = "SELECT snapshot,journal,marker FROM quality_checkpoint_v2 WHERE singleton=1"
+	const query = "SELECT snapshot,journal,marker FROM quality_checkpoint_v3 WHERE singleton=1"
 	if db.QueryRow(query).Scan(&cached.snapshot, &cached.journal, &cached.marker) == nil {
 		current, err := readVersion(dir)
 		if err == nil && current == cached {
@@ -250,7 +259,11 @@ func refreshIndex(db *sql.DB, dir string) error {
 	if (v.snapshot == "" && previous.snapshot != "") || (v.journal == "" && previous.journal != "") {
 		return errors.New("replica source disappeared")
 	}
-	enabled, err := quarantineEnabled(dir)
+	enabled, err := quarantineEnabled(dir, "quarantine.json", quarantineDecision)
+	if err != nil {
+		return err
+	}
+	tests, err := quarantineEnabled(dir, testMarker, testDecision)
 	if err != nil {
 		return err
 	}
@@ -258,7 +271,7 @@ func refreshIndex(db *sql.DB, dir string) error {
 	if err != nil {
 		return err
 	}
-	report, windows, err := inspectMemory(records, enabled)
+	report, windows, err := inspectMemory(records, enabled, tests)
 	if err != nil {
 		return err
 	}
@@ -269,6 +282,16 @@ func refreshIndex(db *sql.DB, dir string) error {
 	// An already running pre-maintenance client may import the snapshot again.
 	// Protect the shared index in the same transaction as the visibility change.
 	if previous.marker != v.marker {
+		// Keep an independent guard: pre-upgrade clients clear excluded_memory
+		// when the original pilot marker changes.
+		if _, err = tx.Exec("DELETE FROM excluded_tests"); err != nil {
+			return err
+		}
+		for _, hash := range report.excludedTests {
+			if _, err = tx.Exec("INSERT INTO excluded_tests(hash) VALUES(?)", hash); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.Exec("DELETE FROM excluded_memory"); err != nil {
 			return err
 		}
@@ -294,7 +317,7 @@ func refreshIndex(db *sql.DB, dir string) error {
 	if next, e := readVersion(dir); e != nil || v != next {
 		return errSourcesChanged
 	}
-	if _, err = tx.Exec("INSERT OR REPLACE INTO quality_checkpoint_v2 VALUES(1,?,?,?,?)", v.snapshot, v.journal, v.marker, payload); err != nil {
+	if _, err = tx.Exec("INSERT OR REPLACE INTO quality_checkpoint_v3 VALUES(1,?,?,?,?)", v.snapshot, v.journal, v.marker, payload); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("INSERT OR REPLACE INTO policy_checkpoint VALUES(1,?,?)", v.snapshot, v.journal); err != nil {
@@ -315,7 +338,7 @@ func currentQuality(dir string) quality {
 	}
 	var raw []byte
 	var report quality
-	if db.QueryRow("SELECT report FROM quality_checkpoint_v2 WHERE singleton=1").Scan(&raw) != nil || json.Unmarshal(raw, &report) != nil || report.Status == "" {
+	if db.QueryRow("SELECT report FROM quality_checkpoint_v3 WHERE singleton=1").Scan(&raw) != nil || json.Unmarshal(raw, &report) != nil || report.Status == "" {
 		return unknown
 	}
 	return report

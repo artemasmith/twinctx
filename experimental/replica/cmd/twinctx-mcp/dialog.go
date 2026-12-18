@@ -125,7 +125,7 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 	initialized := make(chan struct{})
 	local := make(chan localResult, 1)
 	go func(local chan<- localResult) {
-		facts, err := recallSearch(dir, q)
+		facts, err := recallSearch(dir, q, ev.project())
 		close(initialized)
 		local <- localResult{facts, err != nil || syncHealth(dir) != "green" || vaultHealth(dir) == "red"}
 	}(local)

@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -408,6 +410,21 @@ func main() {
 		err = initialize(*dir)
 	case "sync":
 		out, err = syncOnce(*dir)
+		// The independent watchdog creates the checkpoint. Standalone replicas
+		// without it keep working and never start an unsolicited notifier.
+		if info, e := os.Lstat(filepath.Join(*dir, "health.json")); e == nil && info.Mode().IsRegular() {
+			exe, e := os.Executable()
+			if e == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				check := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "twinctx-mcp"), "-dir", *dir, "-maintenance", "check")
+				check.Stderr = os.Stderr
+				e = check.Run()
+				cancel()
+			}
+			if e != nil {
+				fmt.Fprintln(os.Stderr, "TwinCtx: health check unavailable")
+			}
+		}
 	case "status":
 		var s status
 		err = readJSON(*dir, "status.json", &s)

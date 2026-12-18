@@ -4,6 +4,7 @@ package main
 
 import (
 	"database/sql"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -11,7 +12,7 @@ import (
 
 // Names and identifiers constrain the search. Falling back to generic words
 // when an explicitly named object is absent can surface unrelated memories.
-func recallSearch(dir, prompt string) ([]Fact, error) {
+func recallSearch(dir, prompt, project string) ([]Fact, error) {
 	var names, terms []string
 	seen := make(map[string]bool)
 	for i, token := range indexTokens.FindAllString(prompt, 128) {
@@ -34,35 +35,111 @@ func recallSearch(dir, prompt string) ([]Fact, error) {
 			break
 		}
 	}
-	if len(names) > 0 {
-		return searchIndex(dir, "", 3, func(*sql.DB) (string, error) {
-			return recallMatch(names), nil
-		})
-	}
 	if len(terms) == 0 {
 		return nil, nil
 	}
-	return searchIndex(dir, "", 3, func(db *sql.DB) (string, error) {
-		// A bounded posting count also works on tiny replicas where BM25
-		// assigns nearly identical weights to all common words.
-		var rare []string
-		best := 65
-		for _, term := range terms {
-			var n int
-			if err := db.QueryRow("SELECT count(*) FROM (SELECT rowid FROM words WHERE words MATCH ? LIMIT 65)", recallMatch([]string{term})).Scan(&n); err != nil {
-				return "", err
+	keys := terms
+	if len(names) > 0 {
+		keys = names
+	}
+	facts, err := searchIndex(dir, "", 60, func(*sql.DB) (string, error) { return recallMatch(keys), nil })
+	if err != nil {
+		return nil, err
+	}
+	return rankHints(facts, terms, project, len(names) > 0), nil
+}
+
+func hintProject(f Fact) string {
+	if f.ProjectID != "" {
+		return f.ProjectID
+	}
+	if path, ok := strings.CutPrefix(f.ID, "vault:"); ok {
+		parts := strings.Split(path, "/")
+		for i, part := range parts {
+			if strings.EqualFold(part, "projects") && i+2 < len(parts) {
+				return parts[i+1]
 			}
-			if n == 0 || n >= 65 || n > best {
-				continue
-			}
-			if n < best {
-				rare = nil
-				best = n
-			}
-			rare = append(rare, term)
 		}
-		return recallMatch(rare), nil
-	})
+	}
+	return ""
+}
+
+// Keep FTS order on ties. A named object is a stronger signal than an
+// isolated word. Otherwise require a majority of the question's terms.
+func rankHints(facts []Fact, terms []string, project string, named bool) []Fact {
+	type candidate struct {
+		fact  Fact
+		score int
+		key   string
+	}
+	var ranked []candidate
+	for _, f := range facts {
+		body := strings.TrimPrefix(f.Text, strings.TrimPrefix(f.ID, "vault:")+"\n")
+		lower := strings.ToLower(body)
+		words := indexTokens.FindAllString(strings.ToLower(f.Text), -1)
+		found := make(map[string]bool, len(terms))
+		for _, w := range words {
+			found[w] = true
+		}
+		matched, bonus := 0, 0
+		for _, term := range terms {
+			if found[term] {
+				matched++
+				if strings.Contains(lower, "#"+term) {
+					bonus += 2
+				}
+			}
+		}
+		if !named && matched*2 <= len(terms) {
+			continue
+		}
+		scope := hintProject(f)
+		if project != "" && scope != "" {
+			if strings.EqualFold(scope, project) {
+				bonus += 9
+			} else {
+				bonus -= 9
+			}
+		}
+		content := lower
+		if strings.HasPrefix(content, "---\n") {
+			if _, after, ok := strings.Cut(content[4:], "\n---\n"); ok {
+				content = after
+			}
+		}
+		for _, line := range strings.Split(content, "\n") {
+			line = strings.TrimSpace(line)
+			title := strings.TrimLeft(line, "# ")
+			if strings.HasPrefix(title, "решение") || strings.HasPrefix(title, "decision") || strings.HasPrefix(title, "adr-") {
+				bonus += 6
+			}
+			if strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ") {
+				for _, term := range terms {
+					if strings.Contains(title, term) {
+						bonus += 2
+					}
+				}
+				break
+			}
+			if title != "" && title != "---" {
+				break
+			}
+		}
+		ranked = append(ranked, candidate{f, matched*10 + bonus, strings.Join(strings.Fields(lower), " ")})
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+	var out []Fact
+	used := map[string]bool{}
+	for _, c := range ranked {
+		if c.score < ranked[0].score-8 || len(out) == 3 {
+			break
+		}
+		if !used[c.key] {
+			out = append(out, c.fact)
+			used[c.key] = true
+		}
+	}
+	return out
 }
 
 func recallMatch(terms []string) string {
