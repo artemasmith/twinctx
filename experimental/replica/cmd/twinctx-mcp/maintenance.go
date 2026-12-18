@@ -19,6 +19,11 @@ import (
 )
 
 type quality struct {
+	KnownMissing      int          `json:"known_missing"`
+	IncompleteHistory int          `json:"incomplete_history"`
+	HistoryGaps       []historyGap `json:"history_gaps,omitempty"`
+	NewGaps           []string     `json:"new_gaps,omitempty"`
+
 	excluded        []string // Exact verified hashes, never serialized in the report.
 	excludedTests   []string
 	TestCandidates  int    `json:"test_candidates"`
@@ -60,9 +65,12 @@ func matchesBatch(hashes []string, count int, want string) bool {
 }
 
 func inspectMemory(records map[string]json.RawMessage, enabled, tests bool) (quality, map[string]policy.Window, error) {
-	type key struct{ project, id string }
-	counts := make(map[key]int, len(records))
-	parents := make(map[key]bool)
+	return inspectHistories(records, enabled, tests, false)
+}
+
+func inspectHistories(records map[string]json.RawMessage, enabled, tests, audit bool) (quality, map[string]policy.Window, error) {
+	counts := make(map[historyKey]int, len(records))
+	children := make(map[historyKey][]policy.Record)
 	all := make([]policy.Record, 0, len(records))
 	var hashes, history []string
 	q := quality{Status: "green", Total: len(records)}
@@ -115,26 +123,34 @@ func inspectMemory(records map[string]json.RawMessage, enabled, tests bool) (qua
 		all = slices.DeleteFunc(all, func(r policy.Record) bool { return records[r.Hash] == nil })
 	}
 	for _, r := range all {
-		k := key{r.ProjectID, r.ID}
+		k := historyKey{r.ProjectID, r.ID}
 		counts[k]++
 		if counts[k] == 2 {
 			q.Conflicts++
 		}
 		if r.Supersedes != "" {
-			parents[key{r.ProjectID, r.Supersedes}] = true
-		}
-	}
-	for p := range parents {
-		if counts[p] == 0 {
-			q.Missing++
+			p := historyKey{r.ProjectID, r.Supersedes}
+			children[p] = append(children[p], r)
 		}
 	}
 	windows := policy.Compile(all)
+	for p := range children {
+		if counts[p] == 0 && !q.recognizeChain(p, counts, children, windows) {
+			q.NewGaps = append(q.NewGaps, fmt.Sprintf("%x", sha256.Sum256([]byte(p.project+"\x00"+p.id))))
+			q.Missing++
+		}
+	}
+	if audit {
+		q.sortGaps()
+	} else {
+		q.HistoryGaps = nil
+		q.NewGaps = nil
+	}
 	for _, window := range windows {
 		if window.Status == "ambiguous" {
 			q.Ambiguous++
 		}
-		if window.Status != "verified" {
+		if window.Status != "verified" && window.Status != "incomplete_history" {
 			q.Status = "review"
 		}
 	}
@@ -310,7 +326,7 @@ func maintain(dir, action string) (quality, error) {
 	} else {
 		pilot = target
 	}
-	q, _, err := inspectMemory(records, pilot, tests)
+	q, _, err := inspectHistories(records, pilot, tests, action == "audit")
 	if err != nil {
 		return unknown, err
 	}

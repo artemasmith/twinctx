@@ -19,10 +19,11 @@ import (
 )
 
 type healthCounts struct {
-	Records    int   `json:"records"`
-	Duplicates int   `json:"duplicates"`
-	DataBytes  int64 `json:"data_bytes"`
-	IndexBytes int64 `json:"index_bytes"`
+	ArchiveTexts int   `json:"archive_texts,omitempty"`
+	Records      int   `json:"records"`
+	Duplicates   int   `json:"duplicates"`
+	DataBytes    int64 `json:"data_bytes"`
+	IndexBytes   int64 `json:"index_bytes"`
 }
 type healthReport struct {
 	healthCounts
@@ -119,7 +120,7 @@ func monitorReplica(dir string, notify func(string) error) (healthReport, error)
 		r.Status = "review"
 	}
 	if !prev.Checked.IsZero() {
-		r.Growth = healthCounts{r.Records - prev.Records, r.Duplicates - prev.Duplicates, r.DataBytes - prev.DataBytes, r.IndexBytes - prev.IndexBytes}
+		r.Growth = healthCounts{r.ArchiveTexts - prev.ArchiveTexts, r.Records - prev.Records, r.Duplicates - prev.Duplicates, r.DataBytes - prev.DataBytes, r.IndexBytes - prev.IndexBytes}
 	}
 	event := r.Issue
 	if (event == "" && prev.Issue != "") || (prev.Status == "red" && r.Status == "review") {
@@ -169,6 +170,9 @@ func (r *healthReport) measure(dir string, daily bool) error {
 		return err
 	}
 	defer db.Close()
+	if r.ArchiveTexts, err = archiveCount(db); err != nil {
+		return err
+	}
 	if daily {
 		var result string
 		if db.QueryRow("PRAGMA quick_check").Scan(&result) != nil || result != "ok" {
