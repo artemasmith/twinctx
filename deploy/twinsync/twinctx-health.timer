@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch TwinCtx even when the sync job is down
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

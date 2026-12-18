@@ -13,16 +13,19 @@ import (
 )
 
 type recallEvent struct {
-	Session string `json:"session_id"`
-	Event   string `json:"hook_event_name"`
-	Prompt  string `json:"prompt"`
-	Profile string `json:"profile"`
-	Extra   struct {
-		Parent   string `json:"parent_session_id"`
-		Platform string `json:"platform"`
-		Message  string `json:"user_message"`
-		Sender   string `json:"sender_id"`
-		Task     string `json:"kanban_task_id"`
+	ProjectID string `json:"project_id"`
+	Cwd       string `json:"cwd"`
+	Session   string `json:"session_id"`
+	Event     string `json:"hook_event_name"`
+	Prompt    string `json:"prompt"`
+	Profile   string `json:"profile"`
+	Extra     struct {
+		ProjectID string `json:"project_id"`
+		Parent    string `json:"parent_session_id"`
+		Platform  string `json:"platform"`
+		Message   string `json:"user_message"`
+		Sender    string `json:"sender_id"`
+		Task      string `json:"kanban_task_id"`
 	} `json:"extra"`
 }
 
@@ -121,4 +124,17 @@ func runRecall(dir, client string, in io.Reader, out io.Writer) {
 	} else {
 		answer["context"] = ctx
 	}
+}
+
+func (ev recallEvent) project() string {
+	if ev.ProjectID != "" {
+		return ev.ProjectID
+	}
+	if ev.Extra.ProjectID != "" {
+		return ev.Extra.ProjectID
+	}
+	if filepath.IsAbs(ev.Cwd) {
+		return filepath.Base(ev.Cwd)
+	}
+	return ""
 }

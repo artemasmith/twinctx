@@ -98,6 +98,12 @@ func indexVault(dir string) (object, error) {
 		return nil, err
 	}
 
+	previous := len(old)
+	ignore := filepath.Join(root, ".twinctxignore")
+	rules, revision, err := loadRules(ignore)
+	if err != nil {
+		return nil, err
+	}
 	// Only keep changed text in memory. Defer decoding unchanged links until
 	// we know whether the set of possible destinations needs rebuilding.
 	type update struct {
@@ -119,14 +125,20 @@ func indexVault(dir string) (object, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") {
-			return nil
-		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if rules.excluded(rel, d.Name(), d.IsDir()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") {
+			return nil
+		}
 		stamp, err := sourceStamp(path)
 		if err != nil {
 			return err
@@ -158,12 +170,15 @@ func indexVault(dir string) (object, error) {
 	if err != nil {
 		return nil, err
 	}
+	if now, e := sourceStamp(ignore); e != nil || now != revision {
+		return nil, errSourcesChanged
+	}
 	if len(changed) == 0 && len(old) == 0 {
 		var count int
 		if err = db.QueryRow("SELECT count(*) FROM vault_edges").Scan(&count); err != nil {
 			return nil, err
 		}
-		return object{"indexed": 0, "notes": len(files), "edges": count}, nil
+		return object{"previous_notes": previous, "indexed": 0, "notes": len(files), "edges": count}, nil
 	}
 
 	// Even unmodified links may have become ambiguous or resolvable.
@@ -215,10 +230,13 @@ func indexVault(dir string) (object, error) {
 			return nil, err
 		}
 	}
+	if now, e := sourceStamp(ignore); e != nil || now != revision {
+		return nil, errSourcesChanged
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return object{"indexed": len(changed), "notes": len(files), "edges": len(edges)}, nil
+	return object{"previous_notes": previous, "indexed": len(changed), "notes": len(files), "edges": len(edges)}, nil
 }
 
 // Both directions observe the same snapshot and apply project boundaries

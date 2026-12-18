@@ -19,14 +19,17 @@ import (
 )
 
 type quality struct {
-	excluded    []string // Exact verified hashes, never serialized in the report.
-	Status      string   `json:"status"`
-	Total       int      `json:"total"`
-	Conflicts   int      `json:"conflicts"`
-	Missing     int      `json:"missing"`
-	Candidates  int      `json:"candidates"`
-	Quarantined int      `json:"quarantined"`
-	Ambiguous   int      `json:"ambiguous"`
+	excluded        []string // Exact verified hashes, never serialized in the report.
+	excludedTests   []string
+	TestCandidates  int    `json:"test_candidates"`
+	TestQuarantined int    `json:"test_quarantined"`
+	Status          string `json:"status"`
+	Total           int    `json:"total"`
+	Conflicts       int    `json:"conflicts"`
+	Missing         int    `json:"missing"`
+	Candidates      int    `json:"candidates"`
+	Quarantined     int    `json:"quarantined"`
+	Ambiguous       int    `json:"ambiguous"`
 }
 
 // The public fixture is identified by all canonical content hashes together.
@@ -36,12 +39,32 @@ const quarantineDecision = `{"sha256":"` + pilotDigest + `"}` + "\n"
 
 var pilotID = regexp.MustCompile(`^pilot0[0-9]{4}$`)
 
-func inspectMemory(records map[string]json.RawMessage, enabled bool) (quality, map[string]policy.Window, error) {
+// Pin the complete union from the historical test journals. IDs alone
+// cannot prove provenance. There is no runtime override of the digest.
+var historyDigest = "d792030423cd6dc0f7f96e1918d93a56175c8c2ecf36dce45bc1ff7b1b5890f3"
+
+const testMarker = "quarantine-tests.json"
+
+var testDecision = `{"sha256":"` + historyDigest + `"}` + "\n"
+
+func matchesBatch(hashes []string, count int, want string) bool {
+	if len(hashes) != count {
+		return false
+	}
+	slices.Sort(hashes)
+	digest := sha256.New()
+	for _, h := range hashes {
+		io.WriteString(digest, h)
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)) == want
+}
+
+func inspectMemory(records map[string]json.RawMessage, enabled, tests bool) (quality, map[string]policy.Window, error) {
 	type key struct{ project, id string }
 	counts := make(map[key]int, len(records))
 	parents := make(map[key]bool)
 	all := make([]policy.Record, 0, len(records))
-	var hashes []string
+	var hashes, history []string
 	q := quality{Status: "green", Total: len(records)}
 	for hash, raw := range records {
 		var r policy.Record
@@ -50,27 +73,32 @@ func inspectMemory(records map[string]json.RawMessage, enabled bool) (quality, m
 		}
 		r.Hash = hash
 		all = append(all, r)
-		k := key{r.ProjectID, r.ID}
-		counts[k]++
-		if counts[k] == 2 {
-			q.Conflicts++
-		}
-		if r.Supersedes != "" {
-			parents[key{r.ProjectID, r.Supersedes}] = true
-		}
-		if r.ProjectID == "" && pilotID.MatchString(r.ID) {
-			hashes = append(hashes, hash)
+		if r.ProjectID == "" {
+			switch r.ID {
+			case "m1", "m2", "a1", "legacy/id", "b", "c":
+				history = append(history, hash)
+			default:
+				if pilotID.MatchString(r.ID) {
+					hashes = append(hashes, hash)
+				}
+			}
 		}
 	}
-	if len(hashes) == 10000 {
-		slices.Sort(hashes)
-		digest := sha256.New()
-		for _, h := range hashes {
-			io.WriteString(digest, h)
+	if matchesBatch(hashes, 10000, pilotDigest) {
+		q.Candidates = len(hashes)
+	}
+	if matchesBatch(history, 323, historyDigest) {
+		q.TestCandidates = len(history)
+	}
+	if tests {
+		if q.TestCandidates == 0 {
+			return quality{Status: "unknown"}, nil, errors.New("history fingerprint mismatch")
 		}
-		if fmt.Sprintf("%x", digest.Sum(nil)) == pilotDigest {
-			q.Candidates = len(hashes)
+		for _, hash := range history {
+			delete(records, hash)
 		}
+		q.TestQuarantined = len(history)
+		q.excludedTests = history
 	}
 	if enabled {
 		if q.Candidates == 0 {
@@ -82,15 +110,24 @@ func inspectMemory(records map[string]json.RawMessage, enabled bool) (quality, m
 		q.Quarantined = len(hashes)
 		q.excluded = hashes
 	}
+	// Count identity conflicts and missing predecessors only among visible histories.
+	if enabled || tests {
+		all = slices.DeleteFunc(all, func(r policy.Record) bool { return records[r.Hash] == nil })
+	}
+	for _, r := range all {
+		k := key{r.ProjectID, r.ID}
+		counts[k]++
+		if counts[k] == 2 {
+			q.Conflicts++
+		}
+		if r.Supersedes != "" {
+			parents[key{r.ProjectID, r.Supersedes}] = true
+		}
+	}
 	for p := range parents {
 		if counts[p] == 0 {
 			q.Missing++
 		}
-	}
-	// Evaluate the remaining histories exactly once, including references
-	// that may now point to a quarantined predecessor.
-	if enabled {
-		all = slices.DeleteFunc(all, func(r policy.Record) bool { return records[r.Hash] == nil })
 	}
 	windows := policy.Compile(all)
 	for _, window := range windows {
@@ -101,14 +138,14 @@ func inspectMemory(records map[string]json.RawMessage, enabled bool) (quality, m
 			q.Status = "review"
 		}
 	}
-	if q.Candidates > q.Quarantined {
+	if q.Candidates > q.Quarantined || q.TestCandidates > q.TestQuarantined {
 		q.Status = "review"
 	}
 	return q, windows, nil
 }
 
-func quarantineEnabled(dir string) (bool, error) {
-	f, err := os.OpenFile(filepath.Join(dir, "quarantine.json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func quarantineEnabled(dir, marker, decision string) (bool, error) {
+	f, err := os.OpenFile(filepath.Join(dir, marker), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -119,8 +156,8 @@ func quarantineEnabled(dir string) (bool, error) {
 	if !privateImportFile(f) {
 		return false, errors.New("invalid quarantine permissions")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, int64(len(quarantineDecision)+1)))
-	if err != nil || string(data) != quarantineDecision {
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(decision)+1)))
+	if err != nil || string(data) != decision {
 		return false, errors.New("invalid quarantine decision")
 	}
 	return true, nil
@@ -177,7 +214,7 @@ func syncMaintenanceDir(path string) error {
 	return d.Sync()
 }
 
-func activateQuarantine(dir string, stamps map[string]string) error {
+func activateQuarantine(dir, name, decision string, stamps map[string]string) error {
 	backups, err := dialogDir(dir, "backups")
 	if err != nil {
 		return err
@@ -203,7 +240,7 @@ func activateQuarantine(dir string, stamps map[string]string) error {
 		return err
 	}
 	defer os.Remove(marker.Name())
-	if _, err = marker.WriteString(quarantineDecision); err == nil {
+	if _, err = marker.WriteString(decision); err == nil {
 		err = marker.Sync()
 	}
 	if closeErr := marker.Close(); err == nil {
@@ -217,7 +254,7 @@ func activateQuarantine(dir string, stamps map[string]string) error {
 			return errSourcesChanged
 		}
 	}
-	return os.Rename(marker.Name(), filepath.Join(dir, "quarantine.json"))
+	return os.Rename(marker.Name(), filepath.Join(dir, name))
 }
 
 func maintain(dir, action string) (quality, error) {
@@ -234,16 +271,24 @@ func maintain(dir, action string) (quality, error) {
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return unknown, err
 	}
-	enabled, err := quarantineEnabled(dir)
+	pilot, err := quarantineEnabled(dir, "quarantine.json", quarantineDecision)
 	if err != nil {
 		return unknown, err
+	}
+	tests, err := quarantineEnabled(dir, testMarker, testDecision)
+	if err != nil {
+		return unknown, err
+	}
+	marker, decision, enabled := "quarantine.json", quarantineDecision, pilot
+	if action == "quarantine-tests" || action == "restore-tests" {
+		marker, decision, enabled = testMarker, testDecision, tests
 	}
 	target := enabled
 	switch action {
 	case "audit":
-	case "quarantine":
+	case "quarantine", "quarantine-tests":
 		target = true
-	case "restore":
+	case "restore", "restore-tests":
 		target = false
 	default:
 		return unknown, errors.New("unknown maintenance operation")
@@ -260,7 +305,12 @@ func maintain(dir, action string) (quality, error) {
 	if err != nil {
 		return unknown, err
 	}
-	q, _, err := inspectMemory(records, target)
+	if marker == testMarker {
+		tests = target
+	} else {
+		pilot = target
+	}
+	q, _, err := inspectMemory(records, pilot, tests)
 	if err != nil {
 		return unknown, err
 	}
@@ -268,9 +318,9 @@ func maintain(dir, action string) (quality, error) {
 		return q, nil
 	}
 	if target {
-		err = activateQuarantine(dir, stamps)
+		err = activateQuarantine(dir, marker, decision, stamps)
 	} else {
-		err = os.Remove(filepath.Join(dir, "quarantine.json"))
+		err = os.Remove(filepath.Join(dir, marker))
 	}
 	if err != nil {
 		return unknown, err

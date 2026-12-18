@@ -260,11 +260,18 @@ func main() {
 	index := flag.Bool("index-vault", false, "refresh local Obsidian notes and links")
 	ingest := flag.Bool("import-memory", false, "import owner memory on stdin")
 	flush := flag.Bool("flush-dialog", false, "deliver pending personal memories")
-	maintenance := flag.String("maintenance", "", "audit, quarantine or restore replica memory")
+	maintenance := flag.String("maintenance", "", "check, audit, quarantine, restore, quarantine-tests or restore-tests")
 	flag.Parse()
 	if *maintenance != "" {
 		if !privateDir(*dir) || *recall != "" || *index || *ingest || *flush || flag.NArg() != 0 {
 			os.Exit(2)
+		}
+		if *maintenance == "check" {
+			if err := checkHealth(*dir); err != nil {
+				fmt.Fprintln(os.Stderr, "twinctx-mcp: health check failed")
+				os.Exit(1)
+			}
+			return
 		}
 		report, err := maintain(*dir, *maintenance)
 		if err != nil {
