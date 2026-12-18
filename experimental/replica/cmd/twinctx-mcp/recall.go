@@ -29,8 +29,8 @@ type recallEvent struct {
 	} `json:"extra"`
 }
 
-func personalTelegram(dir, sender string) bool {
-	if sender == "" || sender != os.Getenv("HERMES_SESSION_CHAT_ID") || !privateDir(dir) {
+func personalTelegram(dir, sender, chatID string) bool {
+	if sender == "" || sender != chatID || !privateDir(dir) {
 		return false
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "recall-owner"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -46,7 +46,7 @@ func personalTelegram(dir, sender string) bool {
 	return err == nil && strings.TrimSpace(string(b)) == sender
 }
 
-func (ev recallEvent) question(dir, client string) string {
+func (ev recallEvent) question(dir, client, chatID string) string {
 	switch client {
 	case "codex":
 		if ev.Event == "UserPromptSubmit" {
@@ -56,7 +56,7 @@ func (ev recallEvent) question(dir, client string) string {
 		if ev.Event != "pre_llm_call" || ev.Profile != "default" || ev.Extra.Task != "" {
 			return ""
 		}
-		if ev.Extra.Platform == "cli" || ev.Extra.Platform == "local" || (ev.Extra.Platform == "telegram" && personalTelegram(dir, ev.Extra.Sender)) {
+		if ev.Extra.Platform == "cli" || ev.Extra.Platform == "local" || (ev.Extra.Platform == "telegram" && personalTelegram(dir, ev.Extra.Sender, chatID)) {
 			return ev.Extra.Message
 		}
 	}
@@ -104,13 +104,17 @@ func recallContext(facts []Fact, red bool) string {
 }
 
 func runRecall(dir, client string, in io.Reader, out io.Writer) {
+	runRecallAs(dir, client, os.Getenv("HERMES_SESSION_CHAT_ID"), in, out)
+}
+
+func runRecallAs(dir, client, chatID string, in io.Reader, out io.Writer) {
 	answer := object{}
 	defer func() { _ = json.NewEncoder(out).Encode(answer) }()
 	var ev recallEvent
 	if json.NewDecoder(io.LimitReader(in, 16<<20)).Decode(&ev) != nil {
 		return
 	}
-	q := ev.question(dir, client)
+	q := ev.question(dir, client, chatID)
 	if strings.TrimSpace(q) == "" {
 		return
 	}
