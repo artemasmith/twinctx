@@ -41,13 +41,6 @@ type healthReport struct {
 	RSSBytes  int64        `json:"peak_rss_bytes"`
 }
 
-func checkHealth(dir string) error {
-	r, err := monitorReplica(dir, notifyHealth)
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(os.Stdout).Encode(r)
-}
 func notifyHealth(issue string) error {
 	if runtime.GOOS != "darwin" {
 		_, err := fmt.Fprintln(os.Stderr, "TwinCtx health:", issue)

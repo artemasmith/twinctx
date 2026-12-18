@@ -1,0 +1,22 @@
+[Unit]
+Description=TwinCtx local context service
+After=local-fs.target
+
+[Service]
+Type=simple
+User=twin
+UMask=0077
+Environment=HOME=/home/twin
+Environment=PATH=/home/twin/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/twin/.local/bin/twinctx-mcp -dir /home/twin/.local/share/twinctx-sync -daemon
+Restart=always
+RestartSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/twin/.local/share/twinctx-sync
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

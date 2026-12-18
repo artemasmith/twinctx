@@ -261,72 +261,44 @@ func main() {
 	ingest := flag.Bool("import-memory", false, "import owner memory on stdin")
 	flush := flag.Bool("flush-dialog", false, "deliver pending personal memories")
 	maintenance := flag.String("maintenance", "", "check, audit, quarantine, restore, quarantine-tests or restore-tests")
+	daemon := flag.Bool("daemon", false, "run one context service for this replica")
 	flag.Parse()
-	if *maintenance != "" {
-		if !privateDir(*dir) || *recall != "" || *index || *ingest || *flush || flag.NArg() != 0 {
-			os.Exit(2)
-		}
-		if *maintenance == "check" {
-			if err := checkHealth(*dir); err != nil {
-				fmt.Fprintln(os.Stderr, "twinctx-mcp: health check failed")
-				os.Exit(1)
-			}
-			return
-		}
-		report, err := maintain(*dir, *maintenance)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "twinctx-mcp: maintenance failed")
-			os.Exit(1)
-		}
-		// Legacy clients cannot read the decision file. Publish the index
-		// guard before reporting success, including on idempotent retries.
-		if *maintenance != "audit" && currentQuality(*dir).Status == "unknown" {
-			fmt.Fprintln(os.Stderr, "twinctx-mcp: decision recorded, index refresh pending")
-			os.Exit(1)
-		}
-		if json.NewEncoder(os.Stdout).Encode(report) != nil {
-			os.Exit(1)
-		}
-		return
-	}
-	if *recall != "" {
-		runRecall(*dir, *recall, os.Stdin, os.Stdout)
-		return
-	}
-	if !privateDir(*dir) {
-		fmt.Fprintln(os.Stderr, "twinctx-mcp: -dir must be a private directory")
+	if !privateDir(*dir) || flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "twinctx-mcp: invalid directory or arguments")
 		os.Exit(2)
 	}
-	if *ingest {
-		cfg, _ := memoryMode(*dir)
-		if !cfg.Enabled || importMemory(*dir, os.Stdin) != nil {
-			fmt.Fprintln(os.Stderr, "TwinCtx: memory import failed")
-			os.Exit(1)
+	mode := "stdio"
+	selectMode := func(ok bool, next string) {
+		if ok {
+			if mode != "stdio" {
+				os.Exit(2)
+			}
+			mode = next
 		}
-		return
 	}
-	if *flush {
-		if err := flushMemory(*dir); err != nil {
-			fmt.Fprintln(os.Stderr, "TwinCtx: delivery pending")
-			os.Exit(1)
-		}
-		return
+	selectMode(*daemon, "daemon")
+	selectMode(*index, "index")
+	selectMode(*flush, "flush")
+	selectMode(*ingest, "import")
+	selectMode(*maintenance != "", "maintenance:"+*maintenance)
+	if *recall != "" && *recall != "codex" && *recall != "hermes" {
+		os.Exit(2)
 	}
-	if *index {
-		stats, err := indexVault(*dir)
+	selectMode(*recall != "", *recall)
+	var err error
+	if mode == "daemon" {
+		err = runDaemon(*dir)
+	} else if _, e := os.Lstat(filepath.Join(*dir, "service.json")); !os.IsNotExist(e) {
+		err = proxyLocal(*dir, mode, os.Stdin, os.Stdout)
 		if err != nil {
-			writeVaultHealth(*dir, false)
-			fmt.Fprintln(os.Stderr, "twinctx-mcp: vault indexing failed")
+			fmt.Fprintln(os.Stderr, "twinctx-mcp: service unavailable or request failed")
 			os.Exit(1)
 		}
-		if !writeVaultHealth(*dir, true) {
-			os.Exit(1)
-		}
-		json.NewEncoder(os.Stdout).Encode(stats)
-		return
+	} else {
+		err = executeLocal(*dir, mode, os.Getenv("HERMES_SESSION_CHAT_ID"), os.Stdin, os.Stdout)
 	}
-	if serve(*dir, os.Stdin, os.Stdout) != nil {
-		fmt.Fprintln(os.Stderr, "twinctx-mcp: stdio failure")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "twinctx-mcp: operation failed")
 		os.Exit(1)
 	}
 }
