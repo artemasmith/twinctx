@@ -82,7 +82,7 @@ func searchIndex(dir, project string, limit int, buildMatch func(*sql.DB) (strin
 	return hits, err
 }
 
-func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sql.DB) (string, error)) ([]Fact, string, error) {
+func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sql.DB) (string, error), supplement ...func(*sql.DB) error) ([]Fact, string, error) {
 	hits := []Fact{}
 	db, err := openIndex(dir)
 	if err != nil {
@@ -129,10 +129,15 @@ func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sq
 	if err = rows.Err(); err != nil {
 		return nil, "degraded", err
 	}
+	for _, read := range supplement {
+		if err = read(db); err != nil {
+			return nil, "degraded", err
+		}
+	}
 	// Conflicts must be visible even when valid hits exhaust the limit.
 	var problem string
 	err = db.QueryRow(`SELECT COALESCE(v.status,'degraded') `+matchingDocs+`
- AND d.hash NOT GLOB 'vault:*' AND (v.status IS NULL OR v.status!='verified')
+ AND d.hash NOT GLOB 'vault:*' AND (v.status IS NULL OR v.status NOT IN ('verified','incomplete_history'))
  ORDER BY COALESCE(v.status,'degraded') DESC LIMIT 1`, match, project).Scan(&problem)
 	if err == nil {
 		return hits, problem, nil
@@ -221,7 +226,7 @@ func readVersion(dir string) (indexVersion, error) {
 	if e != nil {
 		return v, e
 	}
-	v.marker += "|" + tests
+	v.marker += "|archive1|" + tests
 	return v, nil
 }
 
@@ -269,6 +274,9 @@ func refreshIndex(db *sql.DB, dir string) error {
 	}
 	records, err := loadRecords(dir)
 	if err != nil {
+		return err
+	}
+	if err = refreshArchive(tx, dir, records); err != nil {
 		return err
 	}
 	report, windows, err := inspectMemory(records, enabled, tests)

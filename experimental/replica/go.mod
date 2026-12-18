@@ -9,3 +9,5 @@ require (
 	go.abhg.dev/goldmark/wikilink v0.6.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
+
+require github.com/ulikunitz/xz v0.5.18
