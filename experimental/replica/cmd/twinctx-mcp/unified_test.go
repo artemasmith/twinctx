@@ -58,3 +58,11 @@ func TestUnifiedMixedRanking(t *testing.T) {
 		t.Fatalf("lost source: %v", out)
 	}
 }
+
+func TestUnifiedPreservesLiveProjects(t *testing.T) {
+	live := []Fact{{"p", "same", "P"}, {"q", "same", "Q"}}
+	out := mergeSources(live, []object{{"sha256": archiveDigest([]byte("same")), "historical": true}}, nil, 3)
+	if len(out) != 2 || out[0]["project_id"] != "P" || out[1]["project_id"] != "Q" {
+		t.Fatal(out)
+	}
+}

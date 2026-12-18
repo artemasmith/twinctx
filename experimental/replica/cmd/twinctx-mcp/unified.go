@@ -76,7 +76,7 @@ func mergeSources(live []Fact, archive, history []object, limit int) []object {
 			}
 			h := group[i]
 			hash, _ := h["sha256"].(string)
-			if hash != "" && seen[hash] {
+			if h["historical"] == true && hash != "" && seen[hash] {
 				continue
 			}
 			seen[hash] = true
