@@ -147,3 +147,42 @@ def test_refuses_other_profile(package):
     link.symlink_to(profile)
     install(package, link, fail=True)
     assert (profile / "keep").read_text() == "unchanged"
+
+
+def test_rollback_during_process_exit(package, monkeypatch):
+    # On Darwin ps can lose argv between SIGTERM and process reaping.
+    # Never relax the pre-signal identity check for that transient output.
+    import runpy
+    import signal
+    import os
+
+    profile = package / "exit"
+    service = runpy.run_path(str(package / "install.py"))["Profile"](profile)
+    first = install(package, profile)
+    real_run = subprocess.run
+    real_kill = os.kill
+    sent = []
+
+    def kill(pid, sig):
+        assert pid == first["pid"] and sig == signal.SIGTERM
+        real_kill(pid, sig)
+        sent.append(pid)
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == "/bin/ps" and sent and str(first["pid"]) in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "(twinctx-mcp)\n", "")
+        return real_run(cmd, *args, **kwargs)
+
+    try:
+        (profile / "previous").write_bytes((package / "twinctx-mcp").read_bytes())
+        (profile / "previous.json").write_bytes(
+            (profile / "mcp.json").read_bytes() + b"\n"
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", run)
+            patch.setattr(os, "kill", kill)
+            action, pid, probe = service.install(b"", True)
+        assert action == "rollback" and pid != first["pid"]
+        assert probe == first["probe_id"] and sent == [first["pid"]]
+    finally:
+        install(package, profile, "--stop")

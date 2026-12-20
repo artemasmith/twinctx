@@ -133,12 +133,18 @@ class Profile:
         pid = self.pid()
         if pid:
             os.kill(pid, signal.SIGTERM)
-            for _ in range(100):
-                if not self.pid():
-                    break
-                time.sleep(0.05)
-            else:
-                raise TimeoutError()
+            # Darwin can transiently return only "(twinctx-mcp)" from
+            # ps after SIGTERM. The daemon holds this lock throughout its
+            # life. Wait for release instead of validating dying argv.
+            with (self.data / "service.lock").open("ab") as lock:
+                for _ in range(100):
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.05)
+                else:
+                    raise TimeoutError()
         self.pidfile.unlink(missing_ok=True)
 
     def start(self) -> int:
