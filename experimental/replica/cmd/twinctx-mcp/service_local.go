@@ -23,6 +23,8 @@ func localInputLimit(mode string) int64 {
 	switch mode {
 	case "stdio":
 		return 1 << 20
+	case "maintenance:facts":
+		return factInputLimit
 	case "import":
 		return exportLimit
 	case "hermes", "codex":
