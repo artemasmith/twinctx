@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -108,10 +109,14 @@ func runRecall(dir, client string, in io.Reader, out io.Writer) {
 }
 
 func runRecallAs(dir, client, chatID string, in io.Reader, out io.Writer) {
+	start := time.Now()
+	items, failed := 0, false
 	answer := object{}
 	defer func() { _ = json.NewEncoder(out).Encode(answer) }()
+	defer func() { recordStats(dir, "recall_"+client, failed, items, time.Since(start)) }()
 	var ev recallEvent
 	if json.NewDecoder(io.LimitReader(in, 16<<20)).Decode(&ev) != nil {
+		failed = true
 		return
 	}
 	q := ev.question(dir, client, chatID)
@@ -120,6 +125,10 @@ func runRecallAs(dir, client, chatID string, in io.Reader, out io.Writer) {
 	}
 
 	ctx := dialogRecall(dir, ev, q)
+	failed = strings.HasPrefix(ctx, recallRed)
+	if ctx != "" && ctx != recallRed {
+		items = 1
+	}
 	if ctx == "" {
 		return
 	}

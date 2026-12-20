@@ -27,7 +27,7 @@ func localInputLimit(mode string) int64 {
 		return exportLimit
 	case "hermes", "codex":
 		return 16 << 20
-	case "flush", "index", "maintenance:check", "maintenance:audit", "maintenance:quarantine", "maintenance:restore", "maintenance:quarantine-tests", "maintenance:restore-tests":
+	case "flush", "index", "maintenance:stats", "maintenance:check", "maintenance:audit", "maintenance:quarantine", "maintenance:restore", "maintenance:quarantine-tests", "maintenance:restore-tests":
 		return 0
 	default:
 		return -1
