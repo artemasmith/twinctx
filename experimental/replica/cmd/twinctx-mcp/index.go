@@ -28,6 +28,7 @@ const indexSchema = `
 CREATE TABLE IF NOT EXISTS quality_checkpoint_v3(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT, marker TEXT, report BLOB);
 CREATE TABLE IF NOT EXISTS policy_checkpoint(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT);
 CREATE TABLE IF NOT EXISTS visibility(hash TEXT PRIMARY KEY, start INTEGER NOT NULL, stop INTEGER NOT NULL, status TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS history_only ON visibility(hash) WHERE status='incomplete_history';
 CREATE TABLE IF NOT EXISTS docs(
  hash TEXT NOT NULL UNIQUE, id TEXT NOT NULL, text TEXT NOT NULL,
  project TEXT NOT NULL, expires INTEGER, replaces TEXT NOT NULL);
@@ -272,6 +273,7 @@ func refreshIndex(db *sql.DB, dir string) error {
 	if err != nil {
 		return err
 	}
+	defer releaseSnapshot()
 	records, err := loadRecords(dir)
 	if err != nil {
 		return err

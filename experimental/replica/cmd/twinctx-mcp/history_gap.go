@@ -76,6 +76,12 @@ func (q *quality) recognizeChain(root historyKey, counts map[historyKey]int, chi
 	return true
 }
 
+// Drive the join from the tiny set of known history gaps. Otherwise
+// ORDER BY id can induce a scan of all document bodies.
+const historyByDigest = `SELECT d.id,d.text,d.project
+FROM visibility v INDEXED BY history_only CROSS JOIN docs d ON v.hash=d.hash
+WHERE v.status='incomplete_history' AND d.project='' ORDER BY d.id`
+
 // Only explicit search may call this. Current and as-of queries still require verified windows.
 func historyHits(db *sql.DB, query, project string, limit int) ([]object, error) {
 	var hits []object
@@ -89,7 +95,7 @@ func historyHits(db *sql.DB, query, project string, limit int) ([]object, error)
 	var err error
 	hash := strings.ToLower(strings.TrimSpace(query))
 	if len(hash) == 64 && strings.Trim(hash, "0123456789abcdef") == "" {
-		rows, err = db.Query(cols + "FROM visibility v JOIN docs d ON v.hash=d.hash WHERE v.status='incomplete_history' AND d.project='' ORDER BY d.id")
+		rows, err = db.Query(historyByDigest)
 	} else {
 		hash = ""
 		rows, err = db.Query(cols+matchingDocs+" AND v.status='incomplete_history' AND d.project='' ORDER BY rank,d.id LIMIT ?3", match, project, limit)

@@ -96,3 +96,30 @@ def test_hung_process_terminated(tmp_path):
     binary.chmod(0o700)
     with pytest.raises(TimeoutError):
         bench.run(binary, [], [bench.Case("absent", "nothing", ())], timeout=0.1)
+
+
+def test_recall_includes_both_labels_and_missed_queries():
+    cases = [bench.Case("multi", "q", ("a", "b")), bench.Case("facts", "q2", ("c",))]
+    report = bench.evaluate(cases, [[{"id": "a"}, {"id": "a"}], None], [1, 2])
+    assert report["hit_at_5"] == 0.5
+    assert report["recall_at_5"] == pytest.approx(1 / 3)
+    assert report["errors"] == 1
+
+
+def test_hybrid_comparison_requires_gain_and_preserves_temporal_accuracy():
+    def metrics(paraphrase, temporal):
+        return {
+            "binary_sha256": "same",
+            "by_category": {
+                "temporal": {"hits_at_5": temporal, "questions": 75},
+                "paraphrase": {"hits_at_5": paraphrase, "questions": 75},
+            },
+        }
+
+    before = metrics(25, 75)
+    assert bench.hybrid_passes(before, metrics(30, 75))
+    assert not bench.hybrid_passes(before, metrics(29, 75))
+    assert not bench.hybrid_passes(before, metrics(35, 74))
+    assert not bench.hybrid_passes(
+        before, {**metrics(40, 75), "binary_sha256": "changed"}
+    )
