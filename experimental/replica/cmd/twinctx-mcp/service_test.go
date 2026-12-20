@@ -5,11 +5,14 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,3 +73,61 @@ func TestServiceClients(t *testing.T) { checkServiceClients(t) }
 
 // SPEC:service/context/local
 func TestServiceLocal(t *testing.T) { checkServiceLocal(t) }
+
+// SPEC:performance/context/resources
+func TestPerformanceResources(t *testing.T) {
+	db, err := openIndex(replica(t))
+	must(t, err)
+	defer db.Close()
+	_, err = db.Exec("INSERT INTO docs(hash,id,text,project,replaces) VALUES('1','prior','private history','',''),('2','unrelated','unrelated body','',''); INSERT INTO visibility VALUES('1',0,0,'incomplete_history'),('2',0,99,'verified')")
+	must(t, err)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("private history")))
+	hits, err := historyHits(db, digest, "", 1)
+	must(t, err)
+	if len(hits) != 1 || hits[0]["id"] != "prior" {
+		t.Fatal(hits)
+	}
+	for _, tc := range [][2]string{{strings.Repeat("0", 64), ""}, {digest, "other"}} {
+		got, err := historyHits(db, tc[0], tc[1], 1)
+		must(t, err)
+		if len(got) != 0 {
+			t.Fatal(got)
+		}
+	}
+	rows, err := db.Query("EXPLAIN QUERY PLAN " + historyByDigest)
+	must(t, err)
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var x, y, z int
+		var detail string
+		must(t, rows.Scan(&x, &y, &z, &detail))
+		plan += detail + "\n"
+	}
+	must(t, rows.Err())
+	if strings.Contains(plan, "SCAN d ") || !strings.Contains(plan, "SEARCH d ") || !strings.Contains(plan, "history_only") {
+		t.Fatal(plan)
+	}
+
+	events := make(chan struct{}, 100)
+	reset := delayedRelease(100*time.Millisecond, func() { events <- struct{}{} })
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); reset() }()
+	}
+	wg.Wait()
+	for pass := 0; pass < 2; pass++ {
+		select {
+		case <-events:
+		case <-time.After(3 * time.Second):
+			t.Fatal("unreleased")
+		}
+		if len(events) != 0 {
+			t.Fatal("release not coalesced")
+		}
+		if pass == 0 {
+			reset()
+		}
+	}
+}

@@ -11,11 +11,31 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
+
+// Requests share a timer. Retain no references to replica contents and
+// release idle heap pages only after the last burst of index rebuilds.
+func delayedRelease(delay time.Duration, release func()) func() {
+	var mu sync.Mutex
+	var pending *time.Timer
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if pending == nil {
+			pending = time.AfterFunc(delay, release)
+		} else {
+			pending.Reset(delay)
+		}
+	}
+}
+
+var releaseSnapshot = delayedRelease(8*time.Second, debug.FreeOSMemory)
 
 func listenMCP(port int) (net.Listener, error) {
 	return net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
@@ -124,6 +144,8 @@ func executeLocal(dir, mode, chatID string, in io.Reader, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(r)
 	case "maintenance:check":
+		// A daily check may audit a large snapshot even with a warm index.
+		defer releaseSnapshot()
 		r, err := monitorReplica(dir, notifyHealth)
 		if err != nil {
 			return err
@@ -131,6 +153,7 @@ func executeLocal(dir, mode, chatID string, in io.Reader, out io.Writer) error {
 		return json.NewEncoder(out).Encode(r)
 	}
 	if action, ok := strings.CutPrefix(mode, "maintenance:"); ok {
+		defer releaseSnapshot()
 		report, err := maintain(dir, action)
 		if err != nil {
 			return err

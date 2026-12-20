@@ -98,6 +98,8 @@ def sha(data):
 
 def evaluate(cases, results, times):
     ranks = []
+    expected_docs = sum(len(set(c.expected)) for c in cases)
+    retrieved_docs = 0
     stale = foreign = errors = correct_empty = complete = multi = 0
     for case, hits in zip(cases, results, strict=True):
         if hits is None:
@@ -118,6 +120,7 @@ def evaluate(cases, results, times):
         ranks.append(
             next((i for i, key in enumerate(ids, 1) if key in case.expected), 0)
         )
+        retrieved_docs += len(set(case.expected).intersection(ids))
         if len(case.expected) > 1:
             multi += 1
             complete += int(set(case.expected) <= set(ids))
@@ -129,6 +132,8 @@ def evaluate(cases, results, times):
     return dict(
         questions=len(cases),
         answerable=len(ranks),
+        hits_at_5=sum(bool(r) for r in ranks),
+        recall_at_5=retrieved_docs / expected_docs if expected_docs else None,
         hit_at_5=sum(bool(r) for r in ranks) / len(ranks) if ranks else None,
         mrr=sum(1 / r for r in ranks if r) / len(ranks) if ranks else None,
         stale=stale,
@@ -183,11 +188,15 @@ def request(proc, seq, case, timeout):
     return hits
 
 
-def run(binary, records, cases, timeout=10):
+def run(binary, records, cases, timeout=10, *, hybrid=None):
     path = binary.resolve(strict=True)
     digest = sha(path.read_bytes())
     with tempfile.TemporaryDirectory(prefix="twinctx-bench-") as tmp:
         directory = Path(tmp)
+        if hybrid is not None:
+            with (directory / "hybrid.json").open("xb") as config:
+                os.fchmod(config.fileno(), 0o600)
+                config.write(hybrid)
         snapshot = {"Heads": {}, "Records": {sha(encode(r)): r for r in records}}
         (directory / "state.json").write_bytes(encode(snapshot))
         command = [str(path), "-dir", tmp]
@@ -247,6 +256,7 @@ def compare(baseline, candidate):
         k: candidate[k] - baseline[k]
         for k in (
             "hit_at_5",
+            "recall_at_5",
             "mrr",
             "p50_ms",
             "p95_ms",
@@ -263,16 +273,43 @@ def compare(baseline, candidate):
         and candidate["stats_calls"] == 500
         and all(
             delta[k] >= 0
-            for k in ("mrr", "hit_at_5", "correct_empty", "multi_complete")
+            for k in (
+                "mrr",
+                "hit_at_5",
+                "recall_at_5",
+                "correct_empty",
+                "multi_complete",
+            )
         )
     )
     return dict(baseline=baseline, candidate=candidate, delta=delta, passed=passed)
+
+
+def hybrid_passes(baseline, candidate):
+    """Expansion must improve paraphrases on the same binary and preserve dates."""
+    before, after = baseline["by_category"], candidate["by_category"]
+    return (
+        baseline["binary_sha256"] == candidate["binary_sha256"]
+        and all(
+            groups[category]["questions"] == 75
+            for groups in (before, after)
+            for category in ("temporal", "paraphrase")
+        )
+        and after["paraphrase"]["hits_at_5"]
+        >= max(30, before["paraphrase"]["hits_at_5"] + 5)
+        and after["temporal"]["hits_at_5"] >= before["temporal"]["hits_at_5"]
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument(
+        "--hybrid",
+        type=Path,
+        help="Compare identical binaries with and without this local alias file",
+    )
     args = parser.parse_args()
     records, cases = corpus()
     report = dict(
@@ -282,9 +319,23 @@ def main():
         passed=False,
     )
     try:
+        config = None
+        if args.hybrid is not None:
+            with args.hybrid.open("rb") as source:
+                config = source.read(65537)
+            if not config or len(config) > 65536:
+                raise ValueError("invalid alias file size")
+            report["hybrid_sha256"] = sha(config)
         baseline = run(args.baseline, records, cases)
-        candidate = run(args.candidate, records, cases)
+        candidate = run(args.candidate, records, cases, hybrid=config)
         report.update(compare(baseline, candidate))
+        if config is not None:
+            for group in ("paraphrase", "temporal"):
+                report["delta"][group + "_hits"] = (
+                    candidate["by_category"][group]["hits_at_5"]
+                    - baseline["by_category"][group]["hits_at_5"]
+                )
+            report["passed"] &= hybrid_passes(baseline, candidate)
     except (
         OSError,
         ValueError,
@@ -294,6 +345,7 @@ def main():
         AttributeError,
         subprocess.SubprocessError,
     ):
+        report["passed"] = False
         report["error"] = "incomplete run"
     print(json.dumps(report, sort_keys=True))
     return 0 if report["passed"] else 1
