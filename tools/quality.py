@@ -118,8 +118,22 @@ def compare(tool):
 def tests():
     python = Path(".venv/bin/python")
     with tempfile.TemporaryDirectory() as tmp:
+        # Use the same compiler as experimental/replica/check.sh. Keep the
+        # disposable HOME separate from the module and build caches.
+        path = os.environ["PATH"]
+        pinned = Path.home() / "Library/Caches/twinctx-go/1.27.5/go/bin"
+        if (pinned / "go").is_file():
+            path = str(pinned) + os.pathsep + path
+        go = shutil.which("go", path=path)
+        if not go:
+            raise RuntimeError("Go is required for native package tests")
+        caches = subprocess.check_output(
+            [go, "env", "GOMODCACHE", "GOCACHE"], text=True
+        ).splitlines()
         env = dict(
-            PATH=os.environ["PATH"],
+            PATH=path,
+            GOMODCACHE=caches[0],
+            GOCACHE=caches[1],
             HOME=tmp,
             HARNESS_HOME=tmp,
             PYTHONPATH=str(Path("context").resolve()),
