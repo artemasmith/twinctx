@@ -15,7 +15,7 @@ case "${1:-all}" in
     accept)
         case "${2##*/}" in
             store_test.go) go test -count=1 -v . ;;
-            search_test.go|recall_test.go|vault_test.go|semantic_test.go|dialog_test.go|native_test.go|authority_test.go|policy_test.go|maintenance_test.go|quality_test.go|service_test.go|unified_test.go|measurement_test.go) go test -tags sqlite_fts5 -count=1 -v ./cmd/twinctx-mcp ;;
+            search_test.go|recall_test.go|vault_test.go|semantic_test.go|dialog_test.go|native_test.go|authority_test.go|policy_test.go|maintenance_test.go|quality_test.go|service_test.go|unified_test.go|measurement_test.go|automatic_test.go) go test -tags sqlite_fts5 -count=1 -v ./cmd/twinctx-mcp ;;
             sync_test.go) go test -count=1 -v ./cmd/twinsync ;;
             *) exit 2 ;;
         esac
