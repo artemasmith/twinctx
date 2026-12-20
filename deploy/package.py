@@ -43,15 +43,17 @@ def build(output, version):
     for name in ["README", "REPORT", "PILOT"]:
         files[name + ".md"] = (ROOT / f"docs/package/{name}.md").read_bytes()
     info = [version, system, arch, go("version")]
-    for i, record in enumerate(
-        go(
-            "list",
-            "-m",
-            "-f",
-            "{{if not .Main}}{{.Path}}@{{.Version}}|{{.Dir}}{{end}}",
-            "all",
-        ).splitlines()
-    ):
+    # Package notices for the modules actually linked on this target.
+    modules = go(
+        "list",
+        "-tags",
+        "sqlite_fts5",
+        "-deps",
+        "-f",
+        "{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}|{{.Dir}}{{end}}{{end}}",
+        "./cmd/twinctx-mcp",
+    )
+    for i, record in enumerate(sorted(set(modules.splitlines()))):
         if not record:
             continue
         module, dirname = record.split("|")
