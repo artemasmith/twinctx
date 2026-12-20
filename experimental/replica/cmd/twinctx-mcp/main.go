@@ -225,7 +225,9 @@ func respond(dir string, line []byte) object {
 	case "tools/list":
 		reply["result"] = object{"tools": append(toolList(), semanticTools(dir)...)}
 	case "tools/call":
+		start := time.Now()
 		result := invoke(dir, req.Params)
+		observeCall(dir, req.Params, result, time.Since(start))
 		result["sync"] = syncHealth(dir)
 		result["quality"] = currentQuality(dir)
 		if state := vaultHealth(dir); state != "" {
@@ -264,7 +266,7 @@ func main() {
 	index := flag.Bool("index-vault", false, "refresh local Obsidian notes and links")
 	ingest := flag.Bool("import-memory", false, "import owner memory on stdin")
 	flush := flag.Bool("flush-dialog", false, "deliver pending personal memories")
-	maintenance := flag.String("maintenance", "", "check, audit, quarantine, restore, quarantine-tests or restore-tests")
+	maintenance := flag.String("maintenance", "", "stats, check, audit, quarantine, restore, quarantine-tests or restore-tests")
 	daemon := flag.Bool("daemon", false, "run one context service for this replica")
 	flag.Parse()
 	if !privateDir(*dir) || flag.NArg() != 0 {

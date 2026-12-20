@@ -117,6 +117,12 @@ func executeLocal(dir, mode, chatID string, in io.Reader, out io.Writer) error {
 			return errors.New("vault health unavailable")
 		}
 		return json.NewEncoder(out).Encode(stats)
+	case "maintenance:stats":
+		r, err := readObservatory(dir)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(r)
 	case "maintenance:check":
 		r, err := monitorReplica(dir, notifyHealth)
 		if err != nil {
