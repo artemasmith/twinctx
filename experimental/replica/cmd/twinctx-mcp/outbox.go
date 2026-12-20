@@ -16,15 +16,17 @@ import (
 )
 
 func remember(dir, text, project string) (string, error) {
-	return rememberVersion(dir, text, project, nil)
+	return rememberVersion(dir, text, project, nil, "")
 }
 
-func rememberVersion(dir, text, project string, meta map[string]string) (string, error) {
+func rememberVersion(dir, text, project string, meta map[string]string, operation string) (string, error) {
 	if reservedMemory(project) {
 		return "", errors.New("reserved memory project")
 	}
 	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
+	if operation != "" {
+		token = clientToken(project, operation)
+	} else if _, err := rand.Read(token[:]); err != nil {
 		return "", err
 	}
 	id := "mcp-" + hex.EncodeToString(token[:])
@@ -35,7 +37,10 @@ func rememberVersion(dir, text, project string, meta map[string]string) (string,
 	for k, v := range meta {
 		fields[k] = v
 	}
-	return appendRecord(dir, fields)
+	if operation == "" && fields["supersedes"] == "" {
+		return appendRecord(dir, fields)
+	}
+	return appendClientFact(dir, fields)
 }
 
 // Keep one persistence boundary for MCP, hook deliveries and derived records.
