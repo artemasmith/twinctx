@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -123,14 +124,14 @@ func openObservatory(dir string) (*sql.DB, error) {
 // No user-provided string is persisted, even if a client sends a fake tool name.
 func statsKey(op string) string {
 	switch op {
-	case "twinctx_search", "twinctx_neighbors", "twinctx_semantic_search", "twinctx_remember", "twinctx_semantic_save", "recall_codex", "recall_hermes":
+	case "twinctx_search", "twinctx_neighbors", "twinctx_semantic_search", "twinctx_remember", "twinctx_semantic_save", "recall_codex", "recall_hermes", "dialog_rejected", "dialog_capture", "dialog_hint":
 		return op
 	}
 	return "unknown"
 }
 func observeCall(dir string, params json.RawMessage, result object, elapsed time.Duration) {
 	var call struct{ Name string }
-	if json.Unmarshal(params, &call) != nil || call.Name == "recall_codex" || call.Name == "recall_hermes" {
+	if json.Unmarshal(params, &call) != nil || !strings.HasPrefix(call.Name, "twinctx_") {
 		call.Name = "unknown"
 	}
 	var items int
@@ -150,7 +151,7 @@ func observeCall(dir string, params json.RawMessage, result object, elapsed time
 
 func recordStats(dir, op string, failed bool, items int, elapsed time.Duration) {
 	op = statsKey(op)
-	empty := !failed && items == 0 && op != "twinctx_remember" && op != "twinctx_semantic_save" && op != "unknown"
+	empty := !failed && items == 0 && op != "twinctx_remember" && op != "twinctx_semantic_save" && op != "unknown" && op != "dialog_rejected" && op != "dialog_capture"
 	us := elapsed.Microseconds()
 	var bins [5]int
 	i := 0

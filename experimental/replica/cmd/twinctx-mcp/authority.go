@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -73,9 +74,21 @@ func flushMemory(dir string) error {
 // Only the private hook can add a personal hint. Prefer a matching current
 // card entry to the underlying statement. Never query the history archive.
 func localHint(dir, q string) object {
-	var parts []string
-	for _, token := range indexTokens.FindAllString(strings.ToLower(q), 64) {
-		if utf8.RuneCountInString(token) < 4 || recallNoise(token) {
+	var parts, identifiers, attributes []string
+	// Mixed identifiers are literal anchors. Stemming Маяк000 to Маяк0*
+	// would match other subjects even if the attribute also matches.
+	for i, token := range indexTokens.FindAllString(strings.ToLower(q), -1) {
+		if strings.IndexFunc(token, unicode.IsDigit) >= 0 && strings.IndexFunc(token, unicode.IsLetter) >= 0 {
+			identifiers = append(identifiers, `"`+token+`"`)
+			continue
+		}
+		// Some generic stop words are discriminating attributes when
+		// the question identifies a specific subject.
+		switch token {
+		case "цвет", "обозначение", "название", "код", "color", "colour", "name", "code":
+			attributes = append(attributes, `"`+token+`"`)
+		}
+		if i >= 64 || utf8.RuneCountInString(token) < 4 || recallNoise(token) {
 			continue
 		}
 		switch token {
@@ -90,11 +103,17 @@ func localHint(dir, q string) object {
 			parts = append(parts, "\""+token+"\"")
 		}
 	}
-	if len(parts) == 0 {
+	match := strings.Join(parts, " OR ")
+	if len(identifiers) > 0 {
+		// Require the requested attribute too: an unrelated, newer preference
+		// for the same subject must not displace a matching correction.
+		match = strings.Join(append(append(identifiers, attributes...), parts...), " AND ")
+	}
+	if match == "" {
 		return object{}
 	}
 	for _, project := range []string{"owner-card-v1", dialogProject} {
-		hits, err := searchIndex(dir, project, 1, func(*sql.DB) (string, error) { return strings.Join(parts, " OR "), nil })
+		hits, err := searchIndex(dir, project, 1, func(*sql.DB) (string, error) { return match, nil })
 		if err != nil {
 			return object{"error": "local memory unavailable"}
 		}

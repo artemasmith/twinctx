@@ -47,7 +47,9 @@ func dialogText(q string, native bool) (string, string) {
 		return "", ""
 	}
 	q = strings.Join(strings.Fields(q), " ")
-	if len(strings.Fields(q)) < 2 {
+	// Keep the raw check above for control characters. Check normalized
+	// whitespace too so repeated spaces cannot hide a refusal.
+	if sensitive.MatchString(q) || len(strings.Fields(q)) < 2 {
 		return "", ""
 	}
 	if native && (restrictedSpeech.MatchString(q) || commandSpeech.MatchString(q)) {
@@ -105,7 +107,11 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 	var op, text string
 	if primary {
 		if mode.Enabled && mode.Automatic {
+			start := time.Now()
 			op, text = dialogIntent(ev, q, true)
+			if op == "" {
+				recordStats(dir, "dialog_rejected", false, 0, time.Since(start))
+			}
 		}
 	} else if cfg = configuredCommand(dir, true); cfg.Command != nil {
 		op, text = dialogIntent(ev, q, cfg.Native)
@@ -130,10 +136,18 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 		local <- localResult{facts, err != nil || syncHealth(dir) != "green" || vaultHealth(dir) == "red"}
 	}(local)
 	var remote chan object
+	var hintStart time.Time
 	failed := primary && !mode.Enabled
 	if primary && op == "capture" {
+		start := time.Now()
 		failed = captureLocal(dir, text, mode.Enrich) != nil
+		saved := 1
+		if failed {
+			saved = 0
+		}
+		recordStats(dir, "dialog_capture", failed, saved, time.Since(start))
 	} else if primary && op == "recall" {
+		hintStart = time.Now()
 		remote = make(chan object, 1)
 		go func(out chan<- object) { <-initialized; out <- localHint(dir, text) }(remote)
 	} else if op == "capture" {
@@ -157,8 +171,18 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 			if hits, ok := r["hits"].([]Fact); ok && len(hits) > 0 {
 				hint = &hits[0]
 			}
+			if primary {
+				n := 0
+				if hint != nil {
+					n = 1
+				}
+				recordStats(dir, "dialog_hint", r["error"] != nil, n, time.Since(hintStart))
+			}
 			remote = nil
 		case <-ctx.Done():
+			if primary && remote != nil {
+				recordStats(dir, "dialog_hint", true, 0, time.Since(hintStart))
+			}
 			failed = true
 			local = nil
 			remote = nil
