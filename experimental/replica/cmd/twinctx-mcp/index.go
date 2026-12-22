@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 // Store the text once. Keep conflicting versions in the derived table so
 // that the visibility check also considers versions that did not MATCH.
 const indexSchema = `
+CREATE TABLE IF NOT EXISTS journal_prefix(singleton INTEGER PRIMARY KEY,snapshot TEXT,journal TEXT,marker TEXT,size INTEGER,digest BLOB);
 CREATE TABLE IF NOT EXISTS quality_checkpoint_v3(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT, marker TEXT, report BLOB);
 CREATE TABLE IF NOT EXISTS policy_checkpoint(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT);
 CREATE TABLE IF NOT EXISTS visibility(hash TEXT PRIMARY KEY, start INTEGER NOT NULL, stop INTEGER NOT NULL, status TEXT NOT NULL);
@@ -273,55 +275,24 @@ func refreshIndex(db *sql.DB, dir string) error {
 	if err != nil {
 		return err
 	}
-	defer releaseSnapshot()
-	records, err := loadRecords(dir)
+	prefix, tail, err := journalTail(tx, dir, previous, v)
 	if err != nil {
 		return err
 	}
-	if err = refreshArchive(tx, dir, records); err != nil {
-		return err
-	}
-	report, windows, err := inspectMemory(records, enabled, tests)
-	if err != nil {
-		return err
-	}
-	payload, err := json.Marshal(report)
-	if err != nil {
-		return err
-	}
-	// An already running pre-maintenance client may import the snapshot again.
-	// Protect the shared index in the same transaction as the visibility change.
-	if previous.marker != v.marker {
-		// Keep an independent guard: pre-upgrade clients clear excluded_memory
-		// when the original pilot marker changes.
-		if _, err = tx.Exec("DELETE FROM excluded_tests"); err != nil {
+	var payload []byte
+	if tail != nil {
+		payload, err = appendIndependent(tx, tail)
+		if err != nil {
 			return err
 		}
-		for _, hash := range report.excludedTests {
-			if _, err = tx.Exec("INSERT INTO excluded_tests(hash) VALUES(?)", hash); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.Exec("DELETE FROM excluded_memory"); err != nil {
+	}
+	if payload == nil {
+		payload, err = rebuildIndex(tx, dir, previous, v, enabled, tests)
+		if err != nil {
 			return err
 		}
-		if enabled {
-			insert, e := tx.Prepare("INSERT INTO excluded_memory(hash) VALUES(?)")
-			if e != nil {
-				return e
-			}
-			defer insert.Close()
-			for _, hash := range report.excluded {
-				if _, e = insert.Exec(hash); e != nil {
-					return e
-				}
-			}
-		}
 	}
-	if err = updateWindows(tx, windows); err != nil {
-		return err
-	}
-	if err = applyDelta(tx, records); err != nil {
+	if _, err = tx.Exec("INSERT OR REPLACE INTO journal_prefix VALUES(1,?,?,?,?,?)", v.snapshot, v.journal, v.marker, prefix.size, prefix.digest); err != nil {
 		return err
 	}
 	if next, e := readVersion(dir); e != nil || v != next {
@@ -334,6 +305,61 @@ func refreshIndex(db *sql.DB, dir string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func rebuildIndex(tx *sql.Tx, dir string, previous, v indexVersion, enabled, tests bool) ([]byte, error) {
+	defer releaseSnapshot()
+	records, err := loadRecords(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err = refreshArchive(tx, dir, records); err != nil {
+		return nil, err
+	}
+	report, windows, err := inspectMemory(records, enabled, tests)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(report)
+	if err != nil {
+		return nil, err
+	}
+	// An already running pre-maintenance client may import the snapshot again.
+	// Protect the shared index in the same transaction as the visibility change.
+	if previous.marker != v.marker {
+		// Keep an independent guard: pre-upgrade clients clear excluded_memory
+		// when the original pilot marker changes.
+		if _, err = tx.Exec("DELETE FROM excluded_tests"); err != nil {
+			return nil, err
+		}
+		for _, hash := range report.excludedTests {
+			if _, err = tx.Exec("INSERT INTO excluded_tests(hash) VALUES(?)", hash); err != nil {
+				return nil, err
+			}
+		}
+		if _, err = tx.Exec("DELETE FROM excluded_memory"); err != nil {
+			return nil, err
+		}
+		if enabled {
+			insert, e := tx.Prepare("INSERT INTO excluded_memory(hash) VALUES(?)")
+			if e != nil {
+				return nil, e
+			}
+			defer insert.Close()
+			for _, hash := range report.excluded {
+				if _, e = insert.Exec(hash); e != nil {
+					return nil, e
+				}
+			}
+		}
+	}
+	if err = updateWindows(tx, windows); err != nil {
+		return nil, err
+	}
+	if err = applyDelta(tx, records); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func currentQuality(dir string) quality {
@@ -363,6 +389,9 @@ func addJournal(path string, records map[string]json.RawMessage) error {
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
 		return err
 	}
+	return decodeJournal(f, records)
+}
+func decodeJournal(f io.Reader, records map[string]json.RawMessage) error {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(nil, 8<<20)
 	for scanner.Scan() {
@@ -454,6 +483,9 @@ func applyDelta(tx *sql.Tx, records map[string]json.RawMessage) error {
 			return err
 		}
 	}
+	return insertDocs(tx, records)
+}
+func insertDocs(tx *sql.Tx, records map[string]json.RawMessage) error {
 	insert, err := tx.Prepare("INSERT INTO docs(hash,id,text,project,expires,replaces) VALUES(?,?,?,?,?,?)")
 	if err != nil {
 		return err
