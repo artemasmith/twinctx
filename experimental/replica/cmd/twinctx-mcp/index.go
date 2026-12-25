@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -63,8 +62,6 @@ SELECT d.id,CASE WHEN d.hash GLOB 'vault:*' THEN snippet(words,0,'','',' … ',4
  AND ((?5 AND d.hash GLOB 'vault:*') OR (v.status='verified' AND v.start<=?3 AND ?3<v.stop))
 ORDER BY CASE WHEN ?2='owner-dialog-v1' THEN d.id END DESC,rank,d.id LIMIT ?4`
 
-var indexTokens = regexp.MustCompile(`[\pL\pN]+`)
-
 func search(dir, query, project string, limit int) ([]Fact, error) {
 	hits, _, err := searchAt(dir, query, project, limit, time.Now().UnixMicro())
 	return hits, err
@@ -72,7 +69,7 @@ func search(dir, query, project string, limit int) ([]Fact, error) {
 
 func searchAt(dir, query, project string, limit int, at int64) ([]Fact, string, error) {
 	hits := []Fact{}
-	terms := indexTokens.FindAllString(query, -1)
+	terms := scanTerms(query, -1)
 	if len(terms) == 0 {
 		return hits, "not_found", nil
 	}
@@ -81,18 +78,11 @@ func searchAt(dir, query, project string, limit int, at int64) ([]Fact, string, 
 	return searchIndexAt(dir, project, limit, at, func(*sql.DB) (string, error) { return match, nil })
 }
 
-func searchIndex(dir, project string, limit int, buildMatch func(*sql.DB) (string, error)) ([]Fact, error) {
-	hits, _, err := searchIndexAt(dir, project, limit, time.Now().UnixMicro(), buildMatch)
-	return hits, err
-}
-
-func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sql.DB) (string, error), supplement ...func(*sql.DB) error) ([]Fact, string, error) {
-	hits := []Fact{}
+func openFreshIndex(dir string) (*sql.DB, error) {
 	db, err := openIndex(dir)
 	if err != nil {
-		return nil, "degraded", err
+		return nil, err
 	}
-	defer db.Close()
 	for attempt := 0; attempt < 3; attempt++ {
 		err = refreshIndex(db, dir)
 		if !errors.Is(err, errSourcesChanged) {
@@ -100,8 +90,19 @@ func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sq
 		}
 	}
 	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sql.DB) (string, error), supplement ...func(*sql.DB) error) ([]Fact, string, error) {
+	hits := []Fact{}
+	db, err := openFreshIndex(dir)
+	if err != nil {
 		return nil, "degraded", err
 	}
+	defer db.Close()
 	match, err := buildMatch(db)
 	if err != nil || match == "" {
 		if err != nil {
@@ -115,6 +116,13 @@ func searchIndexAt(dir, project string, limit int, at int64, buildMatch func(*sq
 		return nil, "degraded", err
 	}
 	defer db.Exec("ROLLBACK")
+	return searchSnapshot(db, dir, match, project, limit, at, supplement...)
+}
+
+// The caller owns a deferred read transaction. Never pass private project
+// names from a public prompt into this helper.
+func searchSnapshot(db *sql.DB, dir, match, project string, limit int, at int64, supplement ...func(*sql.DB) error) ([]Fact, string, error) {
+	hits := []Fact{}
 	hasSource := false
 	rows, err := db.Query(rankedSearch, match, project, at, limit, vaultEnabled(dir))
 	if err != nil {

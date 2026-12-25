@@ -85,7 +85,7 @@ WHERE v.status='incomplete_history' AND d.project='' ORDER BY d.id`
 // Only explicit search may call this. Current and as-of queries still require verified windows.
 func historyHits(db *sql.DB, query, project string, limit int) ([]object, error) {
 	var hits []object
-	terms := indexTokens.FindAllString(query, -1)
+	terms := scanTerms(query, -1)
 	if len(terms) == 0 || limit <= 0 || project != "" {
 		return hits, nil
 	}
