@@ -9,9 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -72,12 +72,17 @@ func flushMemory(dir string) error {
 	return send
 }
 
-var revision = regexp.MustCompile(`(?i)(^|[ ,])(вместо|теперь|передумал[аи]?|перенесли|переносим|уточнение|поправка|instead|now|changed|rescheduled|correction)([ ,.!]|$)`)
+var revision = deferredPattern(`(?i)(^|[ ,])(вместо|теперь|передумал[аи]?|перенесли|переносим|уточнение|поправка|instead|now|changed|rescheduled|correction)([ ,.!]|$)`)
 
 // Only the private hook can add a personal hint. Prefer a matching current
 // card entry to the underlying statement. Never query the history archive.
 func localHint(dir, q string) object {
+	return snapshotHint(nil, dir, q)
+}
+
+func snapshotHint(db *sql.DB, dir, q string) object {
 	var parts, identifiers, attributes []string
+	short := map[string]bool{}
 	// Mixed identifiers are literal anchors. Stemming Маяк000 to Маяк0*
 	// would match other subjects even if the attribute also matches.
 	for i, token := range indexTokens.FindAllString(strings.ToLower(q), -1) {
@@ -97,16 +102,20 @@ func localHint(dir, q string) object {
 		switch token {
 		case "меня", "мене", "себя", "моей", "нашей", "нашего", "наши", "моих", "моему", "есть", "будет", "какие", "какую", "какого", "который", "your", "have", "does",
 			"моя", "моё", "мое", "наш", "для", "при", "тут", "тоже", "после", "куда", "теперь", "обычно", "всего", "вместо", "люблю", "нравится", "нравятся", "выбрал", "выбрали", "выбрала", "предпочитаю", "решили", "договорились", "решил", "была", "были", "больше", "лучше", "выбираю", "был", "планируем", "всё", "чего",
-			"did", "was", "are", "and", "would", "should", "this", "that", "like", "prefer", "usual", "usually", "choose", "chose", "decide", "decided", "agree", "agreed", "now", "with", "from", "for", "mine":
+			"did", "was", "are", "and", "would", "should", "this", "that", "like", "prefer", "usual", "usually", "choose", "chose", "decide", "decided", "agree", "agreed", "now", "with", "from", "for", "mine",
+			"том", "часу", "котором", "часов", "время", "времени", "временем", "какое", "каком", "какую-нибудь", "будем", "итоге", "сошлись", "согласовали", "условились", "договорённость", "договоренность", "остановились", "порешили", "решено", "решить", "запланировали", "назначили", "выбор", "начинается", "плану", "быть", "чтобы", "насчёт", "насчет",
+			"settled", "scheduled", "confirmed", "will", "shall", "time", "our", "wasn", "were", "arranged", "remind", "plan", "plans", "start", "starting":
 			continue
 		}
-		// Match common inflected forms while leaving short identifiers exact.
-		r := []rune(token)
-		if len(r) >= 5 && r[0] >= 'а' && r[0] <= 'я' {
-			parts = append(parts, "\""+string(r[:max(4, len(r)-2)])+"\"*")
-		} else {
-			parts = append(parts, "\""+token+"\"")
+		stem, prefix := topicPrefix(token)
+		if prefix && token == stem && utf8.RuneCountInString(stem) == 4 {
+			short[stem] = true
 		}
+		term := `"` + stem + `"`
+		if prefix {
+			term += "*"
+		}
+		parts = append(parts, term)
 	}
 	match := strings.Join(parts, " OR ")
 	if len(identifiers) > 0 {
@@ -117,16 +126,29 @@ func localHint(dir, q string) object {
 	if match == "" {
 		return object{}
 	}
+	if db == nil {
+		own, err := openFreshIndex(dir)
+		if err != nil {
+			return object{"error": "local memory unavailable"}
+		}
+		defer own.Close()
+		if _, err = own.Exec("BEGIN DEFERRED"); err != nil {
+			return object{"error": "local memory unavailable"}
+		}
+		defer own.Exec("ROLLBACK")
+		db = own
+	}
+	at := time.Now().UnixMicro()
 	for _, project := range []string{"owner-card-v1", dialogProject} {
 		// Search a bounded recent window. Matching several topical words
 		// outranks incidental overlap. Equal support preserves source order,
 		// so the newest correction wins in the owner journal.
-		hits, err := searchIndex(dir, project, 24, func(*sql.DB) (string, error) { return match, nil })
+		hits, _, err := searchSnapshot(db, dir, match, project, 24, at)
 		if err != nil {
 			return object{"error": "local memory unavailable"}
 		}
 		if len(hits) > 0 {
-			if len(identifiers) > 0 || len(parts) < 2 || len(hits) == 1 {
+			if len(short) == 0 && (len(identifiers) > 0 || len(parts) < 2 || len(hits) == 1) {
 				return object{"hits": hits[:1]}
 			}
 			best, score := 0, 0
@@ -137,7 +159,7 @@ func localHint(dir, q string) object {
 					prefix := strings.HasSuffix(part, "*")
 					value := strings.Trim(part, "\"*")
 					for _, word := range tokens {
-						if word == value || (prefix && strings.HasPrefix(word, value)) {
+						if word == value || (prefix && strings.HasPrefix(word, value) && (!short[value] || shortInflection(word, value))) {
 							n++
 							break
 						}
@@ -152,7 +174,9 @@ func localHint(dir, q string) object {
 					best, score = i, n
 				}
 			}
-			return object{"hits": hits[best : best+1]}
+			if score > 0 {
+				return object{"hits": hits[best : best+1]}
+			}
 		}
 	}
 	return object{}

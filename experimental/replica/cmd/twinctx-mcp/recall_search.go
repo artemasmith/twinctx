@@ -6,13 +6,14 @@ import (
 	"database/sql"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 // Names and identifiers constrain the search. Falling back to generic words
 // when an explicitly named object is absent can surface unrelated memories.
-func recallSearch(dir, prompt, project string) ([]Fact, error) {
+func recallSearch(dir, prompt, project, personal string) ([]Fact, object, error) {
 	var names, terms []string
 	seen := make(map[string]bool)
 	for i, token := range indexTokens.FindAllString(prompt, 128) {
@@ -36,17 +37,27 @@ func recallSearch(dir, prompt, project string) ([]Fact, error) {
 		}
 	}
 	if len(terms) == 0 {
-		return nil, nil
+		if personal != "" {
+			return nil, localHint(dir, personal), nil
+		}
+		return nil, nil, nil
 	}
 	keys := terms
 	if len(names) > 0 {
 		keys = names
 	}
-	facts, err := searchIndex(dir, "", 60, func(*sql.DB) (string, error) { return recallMatch(keys), nil })
-	if err != nil {
-		return nil, err
+	var hint object
+	read := func(db *sql.DB) error {
+		if personal != "" {
+			hint = snapshotHint(db, dir, personal)
+		}
+		return nil
 	}
-	return rankHints(facts, terms, project, len(names) > 0), nil
+	facts, _, err := searchIndexAt(dir, "", 60, time.Now().UnixMicro(), func(*sql.DB) (string, error) { return recallMatch(keys), nil }, read)
+	if err != nil {
+		return nil, object{"error": "local memory unavailable"}, err
+	}
+	return rankHints(facts, terms, project, len(names) > 0), hint, nil
 }
 
 func hintProject(f Fact) string {

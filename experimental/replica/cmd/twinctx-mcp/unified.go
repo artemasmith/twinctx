@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -118,8 +117,8 @@ func mergeSources(live []Fact, archive, history []object, limit int) []object {
 
 // Compare like-for-like lexical matches. A decision marker is a retrieval
 // signal only; it never changes the visibility window or proves a fact.
-var approvedTerms = regexp.MustCompile(`^(утвержд[её]н|согласован|принят|одобрен|подписан)(а|о|ы)?$|^(approved|confirmed|signed|accepted)$`)
-var tentativeTerms = regexp.MustCompile(`^(чернов|обсужда|предложен|предварительн|планиру|отклон[её]н|отмен[её]н)|^(draft|proposed|pending|rejected|cancelled)$`)
+var approvedTerms = deferredPattern(`^(утвержд[её]н|согласован|принят|одобрен|подписан)(а|о|ы)?$|^(approved|confirmed|signed|accepted)$`)
+var tentativeTerms = deferredPattern(`^(чернов|обсужда|предложен|предварительн|планиру|отклон[её]н|отмен[её]н)|^(draft|proposed|pending|rejected|cancelled)$`)
 
 func relevance(phrase string, hit object) int {
 	text, _ := hit["text"].(string)
