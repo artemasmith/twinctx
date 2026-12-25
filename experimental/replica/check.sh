@@ -14,6 +14,7 @@ case "${1:-all}" in
     verify) go mod verify ;;
     accept)
         case "${2##*/}" in
+            cold_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestCold" ./cmd/twinctx-mcp ;;
             stream_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestStream" ./cmd/twinctx-mcp ;;
             client_test.go|facts_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestOwner" ./cmd/twinctx-mcp ;;
             store_test.go) go test -count=1 -v . ;;

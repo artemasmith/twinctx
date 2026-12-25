@@ -230,20 +230,9 @@ func (r *healthReport) measure(dir string, daily bool) error {
 		}
 		r.Duplicates = lines - len(unique)
 		if len(unique) > 0 {
-			var snapshot struct{ Records map[string]json.RawMessage }
-			raw, e := os.ReadFile(state)
-			if e != nil && !os.IsNotExist(e) {
-				return e
-			}
-			if e == nil {
-				if err = json.Unmarshal(raw, &snapshot); err != nil {
-					return err
-				}
-				for k := range unique {
-					if _, ok := snapshot.Records[k]; ok {
-						r.Overlap++
-					}
-				}
+			r.Overlap, err = snapshotOverlap(db, state, unique)
+			if err != nil {
+				return err
 			}
 		}
 	}
