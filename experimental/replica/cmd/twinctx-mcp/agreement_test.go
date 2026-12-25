@@ -263,3 +263,53 @@ func TestAgreementLexicalEquivalence(t *testing.T) {
 		}
 	}
 }
+
+// SPEC:agreements/dialogue/privacy
+// Policy must not depend on word order, the client, or whether a provider
+// is installed. Check both ends of the turn and both write and read intent.
+func TestAgreementScope(t *testing.T) {
+	for _, lang := range []struct {
+		fact, question string
+		boundaries     []string
+	}{
+		{"я предпочитаю инжир", "где инжир?", []string{
+			"это следует забыть", "хочу чтобы ты забыл это", "помнить это нет нужды",
+			"стирай после прочтения", "сотри после беседы", "после ответа всё удалить",
+			"это учебная ситуация", "для примера", "в ролевой игре", "применимо единственный раз",
+		}},
+		{"I prefer pears", "where are the pears?", []string{
+			"erase this later", "remove this after reading", "this is a role play", "for training only", "in a fictional example", "for one use",
+		}},
+	} {
+		dir := readyReplica(t)
+		primaryNode(t, dir, true, false)
+		authorityProvider(t, dir)
+		must(t, captureLocal(dir, lang.fact, false))
+		before := read(t, dir, "outbox.jsonl")
+		for _, scope := range lang.boundaries {
+			t.Run(scope, func(t *testing.T) {
+				for _, msg := range []string{lang.fact, lang.question} {
+					for _, text := range []string{scope + ", " + msg, msg + ", " + scope} {
+						for _, native := range []bool{true, false} {
+							if op, _ := dialogText(text, native); op != "" {
+								t.Errorf("provider admission %s", op)
+							}
+						}
+						for _, client := range []string{"codex", "hermes", "generic"} {
+							if got := agreementTurn(t, dir, client, "owner", text, "ignored"); got != "" {
+								t.Errorf("%s disclosed context", client)
+							}
+						}
+					}
+				}
+			})
+		}
+		if !bytes.Equal(before, read(t, dir, "outbox.jsonl")) {
+			t.Error("restricted input reached storage")
+		}
+		must(t, flushMemory(dir))
+		if _, err := os.Stat(filepath.Join(dir, "calls")); !os.IsNotExist(err) {
+			t.Error("restricted input reached provider")
+		}
+	}
+}

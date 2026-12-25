@@ -7,9 +7,6 @@ import (
 	"unicode"
 )
 
-// Interpret the scope of the entire turn before using any part of it.
-// Never infer permission from the position of a qualifier relative to a
-// statement. Explicit memory management belongs to the dedicated controls.
 func hasStem(word string, stems ...string) bool {
 	for _, stem := range stems {
 		if strings.HasPrefix(word, stem) {
@@ -19,27 +16,68 @@ func hasStem(word string, stems ...string) bool {
 	return false
 }
 
+// Scope applies to the whole turn, regardless of where qualifiers occur.
+// Management commands, erasure requests and fictional examples are not
+// statements of fact. Inflection and punctuation must not flip permission.
 func restrictedScope(words []string) bool {
-	var limit, here, once, negate, storage bool
+	var limit, here, once, negate, storage, one, off bool
 	for _, word := range words {
+		one = one || word == "one"
+		off = off || word == "off"
 		switch word {
+		case "пример", "примере", "примеры", "примера", "примеру", "примером", "примерах", "образец", "образца", "роль", "роли", "ролях", "ролью", "сценарий", "сценария", "сценарии", "забыть", "role", "roles", "roleplay", "demo", "training", "pretend", "once", "единожды":
+			return true
 		case "не", "нет", "нельзя", "никогда", "без", "никакой", "ни", "против", "вне", "мимо", "исключи", "незачем", "not", "never", "no", "without", "skip", "avoid", "outside", "off", "omit", "disallow", "out":
 			negate = true
-		case "только", "лишь", "единожды", "исключительно", "just", "only", "solely", "strictly", "один", "одного", "this", "этот", "одно", "одну", "эту", "одним":
+		case "только", "лишь", "исключительно", "just", "only", "solely", "strictly", "один", "одного", "this", "этот", "этой", "одной", "одном", "однократно", "one", "одно", "одну", "эту", "одним":
 			limit = true
-		case "раз", "раза", "разок", "once", "time":
+		case "раз", "раза", "разок", "употребление", "применение", "применения", "использование", "использования", "сеанс", "ход", "time", "use", "usage", "shot":
 			once = true
 		case "сейчас", "здесь", "тут", "пока", "сегодня", "ныне", "ситуации", "here", "now", "today", "current", "temporary", "present":
 			here = true
 		}
-		if hasStem(word, "памят", "запомин", "запомн", "сохран", "записыва", "фиксир", "конфиденц", "разов", "однораз", "однократ", "запре", "забуд", "секрет", "приватн", "временн", "memor", "remember", "persist", "retention", "confidential", "private", "temporar", "ephemeral", "discard", "forget") {
+		if hasStem(word,
+			"забы", "забуд", "забыв", "стира", "сотр", "стереть", "стёр", "удалить", "удали", "удалён",
+			"удаля", "удален", "уничтож", "вычерк", "выкин", "исчез", "обезлич", "нефикс", "ненастоящ",
+			"учебн", "тренировочн", "ролев", "вымышл", "выдуман", "вообража", "гипотет", "условн",
+			"демонстрац", "симуляц", "имитац", "притвор", "представим", "понарош", "цитат", "репетируем",
+			"forgot", "erasure", "erase", "erasing", "delet", "remov", "wipe", "wiping", "purge", "fiction",
+			"imaginar", "hypothet", "roleplay", "simulat", "example", "sample", "tutorial", "illustrat",
+			"demonstrat", "exercise", "practice", "mock", "sandbox", "памят", "запомин", "запомн", "сохран",
+			"записыва", "фиксир", "конфиденц", "разов", "однораз", "однократ", "запре", "секрет", "приватн",
+			"временн", "memor", "remember", "persist", "retention", "confidential", "private", "temporar",
+			"ephemeral", "discard", "forget",
+		) {
 			return true
 		}
-		here = here || hasStem(word, "ответ", "реплик", "сообщени", "разговор", "бесед", "диалог", "запрос", "обсуждени", "сеанс", "чат", "контекст", "обращени", "сесси", "текущ", "reply", "replies", "response", "answer", "prompt", "message", "conversation", "session", "interaction", "request", "chat", "turn", "exchange")
-		storage = storage || hasStem(word, "запис", "хран", "остав", "отклад", "остава", "оста", "внос", "включ", "занос", "замет", "блокнот", "добав", "логир", "архив", "профил", "журнал", "истори", "учитыва", "использ", "передава", "пиши", "впис", "досье", "удерж", "накоп", "след", "будущ", "индекс", "storage", "stor", "sav", "retain", "log", "keep", "record", "note", "write", "profile", "history", "file", "archive", "future", "track", "index", "learn", "cache", "carry")
-		negate = negate || hasStem(word, "отказ", "воздерж", "исключ", "удали", "удалять", "избег", "ненуж", "ненад", "don", "isn", "didn", "shouldn", "mustn", "won", "can’t", "shouldn't")
+		limit = limit || hasStem(word, "единственн", "единожды", "одиночн", "однораз", "однократ", "oneoff", "single")
+		here = here || hasStem(word,
+			"фраз", "ситуаци", "вопрос", "подсказ", "консультаци", "момент", "разов", "вывод", "прочтен",
+			"прочтён", "однораз", "вызов", "read", "example", "occasion", "instance", "call", "question",
+			"context", "ответ", "реплик", "сообщени", "разговор", "бесед", "диалог", "запрос", "обсуждени",
+			"сеанс", "чат", "контекст", "обращени", "сесси", "текущ", "reply", "replies", "response", "answer",
+			"prompt", "message", "conversation", "session", "interaction", "request", "chat", "turn",
+			"exchange",
+		)
+		storage = storage || hasStem(word,
+			"помн", "напомин", "припом", "вспомин", "запечатл", "отлож", "запиш", "печат", "закреп", "отмеч",
+			"след", "включа", "остав", "сберег", "применя", "воспроизвод", "попада", "отправ", "протокол",
+			"увековеч", "архив", "продолж", "следующ", "recall", "learn", "remind", "send", "retain", "hold",
+			"use", "add", "share", "trace", "access", "collect", "log", "index", "register", "repeat",
+			"future", "reus", "preserv", "запис", "хран", "отклад", "остава", "оста", "внос", "включ", "занос",
+			"замет", "блокнот", "добав", "логир", "профил", "журнал", "истори", "учитыва", "использ",
+			"передава", "пиши", "впис", "досье", "удерж", "накоп", "будущ", "индекс", "storage", "stor", "sav",
+			"keep", "record", "note", "write", "profile", "history", "file", "archive", "track", "cache",
+			"carry",
+		)
+		negate = negate || hasStem(word,
+			"ненуж", "ненад", "излиш", "нежелател", "ограни", "запре", "возбран", "исключ", "запрет", "никак",
+			"недопуст", "отклон", "пропуст", "отмен", "stop", "forbid", "prohibit", "exclude", "won", "needn",
+			"wouldn", "cannot", "отказ", "воздерж", "удали", "удалять", "избег", "don", "isn", "didn",
+			"shouldn", "mustn", "can’t", "shouldn't",
+		)
 	}
-	return (limit && (here || once)) || (storage && (negate || limit))
+	return (one && off) || (limit && (here || once)) || (storage && (negate || limit))
 }
 
 // Reject explicit subjects outside the owner conversation. In particular,

@@ -85,12 +85,11 @@ func classifyTurn(q string, native, local bool) (string, string) {
 	if sensitive.MatchString(q) || len(strings.Fields(q)) < 2 {
 		return "", ""
 	}
-	var words []string
-	if local {
-		words = scanTerms(strings.ToLower(q), -1)
-		if restrictedScope(words) || reportedGroup(words) {
-			return "", ""
-		}
+	// Refusals and fictional framing take precedence on every transport,
+	// including legacy capture, provider replay and questions.
+	words := scanTerms(strings.ToLower(q), -1)
+	if restrictedScope(words) || (local && reportedGroup(words)) {
+		return "", ""
 	}
 	if local && (excludedTurn.MatchString(q) || denied.MatchString(q) || conditional.MatchString(q) || workTopic.MatchString(q) || reportedDecision.MatchString(q)) {
 		return "", ""
