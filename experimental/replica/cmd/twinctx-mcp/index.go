@@ -26,6 +26,7 @@ import (
 // Store the text once. Keep conflicting versions in the derived table so
 // that the visibility check also considers versions that did not MATCH.
 const indexSchema = `
+CREATE TABLE IF NOT EXISTS snapshot_keys(singleton INTEGER PRIMARY KEY,snapshot TEXT,hashes BLOB,digest BLOB);
 CREATE TABLE IF NOT EXISTS journal_prefix(singleton INTEGER PRIMARY KEY,snapshot TEXT,journal TEXT,marker TEXT,size INTEGER,digest BLOB);
 CREATE TABLE IF NOT EXISTS quality_checkpoint_v3(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT, marker TEXT, report BLOB);
 CREATE TABLE IF NOT EXISTS policy_checkpoint(singleton INTEGER PRIMARY KEY, snapshot TEXT, journal TEXT);
@@ -174,39 +175,37 @@ func sourceStamp(path string) (string, error) {
 }
 
 func loadRecords(dir string) (map[string]json.RawMessage, error) {
-	statePath, boxPath := filepath.Join(dir, "state.json"), filepath.Join(dir, "outbox.jsonl")
-	snapshot, err := sourceStamp(statePath)
+	return loadReplica(dir, nil)
+}
+
+func loadReplica(dir string, tx *sql.Tx) (map[string]json.RawMessage, error) {
+	state, box := filepath.Join(dir, "state.json"), filepath.Join(dir, "outbox.jsonl")
+	snapshot, err := sourceStamp(state)
 	if err != nil {
 		return nil, err
 	}
-	journal, err := sourceStamp(boxPath)
+	journal, err := sourceStamp(box)
 	if err != nil {
 		return nil, err
 	}
-	var state struct{ Records map[string]json.RawMessage }
+	records := map[string]json.RawMessage{}
 	if snapshot != "" {
-		b, err := os.ReadFile(statePath)
+		keys, err := scanSnapshot(state, nil, records)
 		if err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal(b, &state); err != nil || state.Records == nil {
-			return nil, errors.New("invalid snapshot")
-		}
-		for hash, raw := range state.Records {
-			if fmt.Sprintf("%x", sha256.Sum256(raw)) != hash {
-				return nil, errors.New("snapshot checksum mismatch")
+		if tx != nil {
+			if err = saveSnapshotKeys(tx, snapshot, keys); err != nil {
+				return nil, err
 			}
 		}
-	} else {
-		state.Records = make(map[string]json.RawMessage)
 	}
 	if journal != "" {
-		if err = addJournal(boxPath, state.Records); err != nil {
+		if err = addJournal(box, records); err != nil {
 			return nil, err
 		}
 	}
-
-	return state.Records, nil
+	return records, nil
 }
 
 type indexVersion struct{ snapshot, journal, marker string }
@@ -255,7 +254,8 @@ func refreshIndex(db *sql.DB, dir string) error {
 	}
 	var previous indexVersion
 	err = tx.QueryRow(query).Scan(&previous.snapshot, &previous.journal, &previous.marker)
-	if err == nil && previous == v {
+	verified := err == nil
+	if verified && previous == v {
 		return tx.Commit()
 	}
 	if err == sql.ErrNoRows {
@@ -280,6 +280,12 @@ func refreshIndex(db *sql.DB, dir string) error {
 		return err
 	}
 	var payload []byte
+	if verified && previous.snapshot != v.snapshot && previous.marker == v.marker && previous.journal == v.journal {
+		payload, err = coldAppend(tx, dir, previous, v, prefix)
+		if err != nil {
+			return err
+		}
+	}
 	if tail != nil {
 		payload, err = appendIndependent(tx, tail)
 		if err != nil {
@@ -309,7 +315,7 @@ func refreshIndex(db *sql.DB, dir string) error {
 
 func rebuildIndex(tx *sql.Tx, dir string, previous, v indexVersion, enabled, tests bool) ([]byte, error) {
 	defer releaseSnapshot()
-	records, err := loadRecords(dir)
+	records, err := loadReplica(dir, tx)
 	if err != nil {
 		return nil, err
 	}
