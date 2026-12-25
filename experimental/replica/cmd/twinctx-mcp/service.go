@@ -116,6 +116,8 @@ func executeLocal(dir, mode, chatID string, in io.Reader, out io.Writer) error {
 	switch mode {
 	case "stdio":
 		return serve(dir, in, out)
+	case "generic":
+		return runGeneric(dir, in, out)
 	case "codex", "hermes":
 		runRecallAs(dir, mode, chatID, in, out)
 		return nil

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"unicode"
@@ -71,6 +72,8 @@ func flushMemory(dir string) error {
 	return send
 }
 
+var revision = regexp.MustCompile(`(?i)(^|[ ,])(вместо|теперь|передумал[аи]?|перенесли|переносим|уточнение|поправка|instead|now|changed|rescheduled|correction)([ ,.!]|$)`)
+
 // Only the private hook can add a personal hint. Prefer a matching current
 // card entry to the underlying statement. Never query the history archive.
 func localHint(dir, q string) object {
@@ -88,17 +91,19 @@ func localHint(dir, q string) object {
 		case "цвет", "обозначение", "название", "код", "color", "colour", "name", "code":
 			attributes = append(attributes, `"`+token+`"`)
 		}
-		if i >= 64 || utf8.RuneCountInString(token) < 4 || recallNoise(token) {
+		if i >= 64 || utf8.RuneCountInString(token) < 3 || recallNoise(token) {
 			continue
 		}
 		switch token {
-		case "меня", "мене", "себя", "моей", "нашей", "нашего", "наши", "моих", "моему", "есть", "будет", "какие", "какую", "какого", "который", "your", "have", "does":
+		case "меня", "мене", "себя", "моей", "нашей", "нашего", "наши", "моих", "моему", "есть", "будет", "какие", "какую", "какого", "который", "your", "have", "does",
+			"моя", "моё", "мое", "наш", "для", "при", "тут", "тоже", "после", "куда", "теперь", "обычно", "всего", "вместо", "люблю", "нравится", "нравятся", "выбрал", "выбрали", "выбрала", "предпочитаю", "решили", "договорились", "решил", "была", "были", "больше", "лучше", "выбираю", "был", "планируем", "всё", "чего",
+			"did", "was", "are", "and", "would", "should", "this", "that", "like", "prefer", "usual", "usually", "choose", "chose", "decide", "decided", "agree", "agreed", "now", "with", "from", "for", "mine":
 			continue
 		}
 		// Match common inflected forms while leaving short identifiers exact.
 		r := []rune(token)
-		if len(r) >= 6 && r[0] >= 'а' && r[0] <= 'я' {
-			parts = append(parts, "\""+string(r[:len(r)-2])+"\"*")
+		if len(r) >= 5 && r[0] >= 'а' && r[0] <= 'я' {
+			parts = append(parts, "\""+string(r[:max(4, len(r)-2)])+"\"*")
 		} else {
 			parts = append(parts, "\""+token+"\"")
 		}
@@ -113,12 +118,41 @@ func localHint(dir, q string) object {
 		return object{}
 	}
 	for _, project := range []string{"owner-card-v1", dialogProject} {
-		hits, err := searchIndex(dir, project, 1, func(*sql.DB) (string, error) { return match, nil })
+		// Search a bounded recent window. Matching several topical words
+		// outranks incidental overlap. Equal support preserves source order,
+		// so the newest correction wins in the owner journal.
+		hits, err := searchIndex(dir, project, 24, func(*sql.DB) (string, error) { return match, nil })
 		if err != nil {
 			return object{"error": "local memory unavailable"}
 		}
 		if len(hits) > 0 {
-			return object{"hits": hits}
+			if len(identifiers) > 0 || len(parts) < 2 || len(hits) == 1 {
+				return object{"hits": hits[:1]}
+			}
+			best, score := 0, 0
+			for i, hit := range hits {
+				tokens := indexTokens.FindAllString(strings.ToLower(hit.Text), -1)
+				n := 0
+				for _, part := range parts {
+					prefix := strings.HasSuffix(part, "*")
+					value := strings.Trim(part, "\"*")
+					for _, word := range tokens {
+						if word == value || (prefix && strings.HasPrefix(word, value)) {
+							n++
+							break
+						}
+					}
+				}
+				// An explicit update can omit one qualifier. Do not allow
+				// an older correction to beat a newer equally specific note.
+				if project == dialogProject && i == 0 && n > 0 && revision.MatchString(hit.Text) {
+					n++
+				}
+				if n > score {
+					best, score = i, n
+				}
+			}
+			return object{"hits": hits[best : best+1]}
 		}
 	}
 	return object{}

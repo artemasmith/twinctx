@@ -27,6 +27,8 @@ func localInputLimit(mode string) int64 {
 		return factInputLimit
 	case "import":
 		return exportLimit
+	case "generic":
+		return turnLimit
 	case "hermes", "codex":
 		return 16 << 20
 	case "flush", "index", "maintenance:stats", "maintenance:check", "maintenance:audit", "maintenance:quarantine", "maintenance:restore", "maintenance:quarantine-tests", "maintenance:restore-tests":
@@ -87,7 +89,7 @@ func proxyLocal(dir, mode string, in io.Reader, out io.Writer) error {
 		},
 	}
 	timeout := 5 * time.Minute
-	if mode == "codex" || mode == "hermes" {
+	if mode == "codex" || mode == "hermes" || mode == "generic" {
 		timeout = 3 * time.Second
 	}
 	client := &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

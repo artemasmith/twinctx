@@ -270,7 +270,7 @@ func privateDir(dir string) bool {
 
 func main() {
 	dir := flag.String("dir", "", "private twinsync directory")
-	recall := flag.String("recall", "", "handle one prompt event (codex or hermes)")
+	recall := flag.String("recall", "", "handle one prompt event (codex, hermes or generic)")
 	index := flag.Bool("index-vault", false, "refresh local Obsidian notes and links")
 	ingest := flag.Bool("import-memory", false, "import owner memory on stdin")
 	flush := flag.Bool("flush-dialog", false, "deliver pending personal memories")
@@ -295,7 +295,7 @@ func main() {
 	selectMode(*flush, "flush")
 	selectMode(*ingest, "import")
 	selectMode(*maintenance != "", "maintenance:"+*maintenance)
-	if *recall != "" && *recall != "codex" && *recall != "hermes" {
+	if *recall != "" && *recall != "codex" && *recall != "hermes" && *recall != "generic" {
 		os.Exit(2)
 	}
 	selectMode(*recall != "", *recall)

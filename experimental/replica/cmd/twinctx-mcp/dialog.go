@@ -41,7 +41,41 @@ func dialogIntent(ev recallEvent, q string, native bool) (string, string) {
 	return dialogText(q, native)
 }
 
+// The legacy provider keeps its narrower admission policy, including on
+// replay. Broader conversational captures are confined to the owner journal.
 func dialogText(q string, native bool) (string, string) {
+	return classifyTurn(q, native, false)
+}
+
+// An infinitive in a personal decision is not an imperative. A trailing
+// noun "class" cannot introduce a declaration. Only relax these two filters
+// for local use. The archived quotation always retains the original words.
+var infinitiveUse = regexp.MustCompile(`(?i)\b(decided|agreed|chose|prefer|like) to use\b`)
+var finalClass = regexp.MustCompile(`(?i) class[.!?]?$`)
+var sharedChoice = regexp.MustCompile(`(?i)(^|[ ,])(` +
+	`решено|решил[аи]?|выбрал[аи]?|выбира(ю|ем)|передумал[аи]?|согласовали|договорились|условились|остановились на|` +
+	`перенесли|переносим|встречаемся|мне по душе|нрав[ия]тся|предпочитаем|` +
+	`i’d|i've|i'll|i'd|we (now |finally |usually )?(agreed|decided|chose|prefer|like|moved|rescheduled|settled|plan|meet|changed))([ ,.!]|$)`)
+
+// Refusals may contain a subject or qualifiers before the verb. Avoid
+// interpreting either half as a fresh memory, even when it contains a question.
+var excludedTurn = regexp.MustCompile(`(?i)(` +
+	`(^|[ ,])(не|никогда|нельзя|без|запрещаю)[ ,].*(памят|сохран|запом|запис|фиксир|хран|отправ|переда)|между (нами|тобой и мной)|` +
+	`(not |n['’]t |never |without |no ).*(log|keep|share|store|stor[ie]|memor|save|saving|record|retain|send|forward)|keep this private|not for (memory|storage)|` +
+	`личный номер|инн |снилс|телефон|номер карты|адрес|улиц|удостоверени|персональны|плат[её]ж|логин|(^|[ ,])пин([ ,.!?-]|$)|[0-9]([ -]?[0-9]){5}|` +
+	`passport|account number|credit card|social security|phone number|address|live at|access key|credential|payroll|` +
+	`сотрудник|рабочий чат|спринт|кодовая база|баз[ауые] данных|продакш|разв[её]ртыва|стейдж|откат|миграци|` +
+	`budget|work item|roadmap|sprint|staging|production|database|postgres|mysql|sqlite|rollback|roll back|migration|backend|frontend)`)
+var implicitQuestion = regexp.MustCompile(`(?i)( или нет[.!]?$| ли |^(did|do|does|are|is|can|could|should|would|will|have|has) (we|i|you|my|our) )`)
+
+func personalTurn(session, q string) (string, string) {
+	if strings.TrimSpace(session) == "" {
+		return "", ""
+	}
+	return classifyTurn(q, true, true)
+}
+
+func classifyTurn(q string, native, local bool) (string, string) {
 	q = strings.TrimSpace(q)
 	if len(q) > 1600 || utf8.RuneCountInString(q) > 400 || sensitive.MatchString(q) || strings.HasPrefix(q, "/") || strings.Contains(q, "\"") || strings.ContainsRune(q, 96) {
 		return "", ""
@@ -52,16 +86,27 @@ func dialogText(q string, native bool) (string, string) {
 	if sensitive.MatchString(q) || len(strings.Fields(q)) < 2 {
 		return "", ""
 	}
-	if native && (restrictedSpeech.MatchString(q) || commandSpeech.MatchString(q)) {
+	if local && excludedTurn.MatchString(q) {
+		return "", ""
+	}
+	speech := q
+	if local {
+		speech = infinitiveUse.ReplaceAllString(speech, "$1 to choose")
+		speech = finalClass.ReplaceAllString(speech, " lesson")
+	}
+	if native && (restrictedSpeech.MatchString(speech) || commandSpeech.MatchString(speech)) {
 		return "", ""
 	}
 	if strings.Contains(q, "?") || questionStart.MatchString(q) {
 		return "recall", q
 	}
+	if local && implicitQuestion.MatchString(q) {
+		return "", ""
+	}
 	if strings.ContainsAny(strings.TrimRight(q, ".!"), "!;") || strings.Contains(strings.TrimRight(q, "."), ". ") {
 		return "", ""
 	}
-	if native && !personalSpeech.MatchString(q) {
+	if native && !personalSpeech.MatchString(q) && !(local && sharedChoice.MatchString(q)) {
 		return "", ""
 	}
 	if native || durable.MatchString(q) {
@@ -108,7 +153,7 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 	if primary {
 		if mode.Enabled && mode.Automatic {
 			start := time.Now()
-			op, text = dialogIntent(ev, q, true)
+			op, text = personalTurn(ev.Session, q)
 			if op == "" {
 				recordStats(dir, "dialog_rejected", false, 0, time.Since(start))
 			}
@@ -140,7 +185,8 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 	failed := primary && !mode.Enabled
 	if primary && op == "capture" {
 		start := time.Now()
-		failed = captureLocal(dir, text, mode.Enrich) != nil
+		legacy, _ := dialogText(text, true)
+		failed = captureLocal(dir, text, mode.Enrich && legacy == "capture") != nil
 		saved := 1
 		if failed {
 			saved = 0
