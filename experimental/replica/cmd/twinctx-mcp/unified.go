@@ -47,7 +47,7 @@ func unifiedSearch(dir, query, project string, limit int, at int64) object {
 		return err
 	}
 	build := func(*sql.DB) (string, error) {
-		terms := indexTokens.FindAllString(query, -1)
+		terms := scanTerms(query, -1)
 		if len(terms) == 0 {
 			return "", nil
 		}
@@ -122,7 +122,7 @@ var tentativeTerms = deferredPattern(`^(чернов|обсужда|предло
 
 func relevance(phrase string, hit object) int {
 	text, _ := hit["text"].(string)
-	words := indexTokens.FindAllString(strings.ToLower(text), -1)
+	words := scanTerms(strings.ToLower(text), -1)
 	score := 0
 	if phrase != "" && strings.Contains(" "+strings.Join(words, " ")+" ", " "+phrase+" ") {
 		score += 4
@@ -154,7 +154,7 @@ func rankSources(query string, live []Fact, archive, history []object, limit int
 	if len(all) < 2 {
 		return all
 	}
-	phrase := strings.Join(indexTokens.FindAllString(strings.ToLower(query), -1), " ")
+	phrase := strings.Join(scanTerms(strings.ToLower(query), -1), " ")
 	current := map[string]bool{}
 	for _, h := range all {
 		if h["historical"] != true {
@@ -183,7 +183,7 @@ func rankSources(query string, live []Fact, archive, history []object, limit int
 }
 
 func variantHits(db *sql.DB, q, project string, depth int, at int64, vault bool) ([]object, error) {
-	terms := indexTokens.FindAllString(q, -1)
+	terms := scanTerms(q, -1)
 	if len(terms) == 0 {
 		return nil, nil
 	}

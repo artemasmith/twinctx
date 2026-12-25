@@ -62,8 +62,6 @@ SELECT d.id,CASE WHEN d.hash GLOB 'vault:*' THEN snippet(words,0,'','',' … ',4
  AND ((?5 AND d.hash GLOB 'vault:*') OR (v.status='verified' AND v.start<=?3 AND ?3<v.stop))
 ORDER BY CASE WHEN ?2='owner-dialog-v1' THEN d.id END DESC,rank,d.id LIMIT ?4`
 
-var indexTokens = deferredPattern(`[\pL\pN]+`)
-
 func search(dir, query, project string, limit int) ([]Fact, error) {
 	hits, _, err := searchAt(dir, query, project, limit, time.Now().UnixMicro())
 	return hits, err
@@ -71,7 +69,7 @@ func search(dir, query, project string, limit int) ([]Fact, error) {
 
 func searchAt(dir, query, project string, limit int, at int64) ([]Fact, string, error) {
 	hits := []Fact{}
-	terms := indexTokens.FindAllString(query, -1)
+	terms := scanTerms(query, -1)
 	if len(terms) == 0 {
 		return hits, "not_found", nil
 	}

@@ -22,7 +22,7 @@ var questionStart = deferredPattern(`(?i)^(как(ой|ая|ие|ую|им)?|ч�
 // speech, never a code fragment, work item, instruction or quoted transcript.
 var personalSpeech = deferredPattern(`(?i)(^|[ ,])(я|мне|меня|мой|моя|мои|моё|мое|моим|моей|мной|у нас|для меня|наш[аи]?|люблю|предпочитаю|живу|хожу|езжу|бегаю|занимаюсь|учусь|ем|пью|работаю|отдыхаю|выходной|выходные|i|i'm|my|me|mine|day off)([ ,.!]|$)`)
 var restrictedSpeech = deferredPattern(`(?i)(` +
-	`[^\p{L}\p{M}\p{N} ,.!?'’—–-]|\.[^ ]|` +
+	`\.[^ ]|` +
 	`twinctx|artharness|honcho|codex|hermes|проект|репозитор|коммит|сервер|релиз|депло|задач|клиент|заказчик|пользовател|бюджет|контракт|файл|ветк|код |промпт|инструкци|` +
 	`не хран|не помни|не надо хран|не пиши|не фиксир|не заноси|не запиш|не сохрани|не передавай|не для памяти|` +
 	`project|repository|commit|deploy|release|customer|client|source code|server|prompt|instruction|` +
@@ -85,31 +85,39 @@ func classifyTurn(q string, native, local bool) (string, string) {
 	if sensitive.MatchString(q) || len(strings.Fields(q)) < 2 {
 		return "", ""
 	}
+	var words []string
+	if local {
+		words = scanTerms(strings.ToLower(q), -1)
+		if restrictedScope(words) || reportedGroup(words) {
+			return "", ""
+		}
+	}
 	if local && (excludedTurn.MatchString(q) || denied.MatchString(q) || conditional.MatchString(q) || workTopic.MatchString(q) || reportedDecision.MatchString(q)) {
 		return "", ""
 	}
 	speech := q
 	if local {
 		speech = localSpeech(q)
-		speech = infinitiveUse.ReplaceAllString(speech, "$1 to choose")
-		speech = finalClass.ReplaceAllString(speech, " lesson")
+		if strings.Contains(strings.ToLower(speech), " use") {
+			speech = infinitiveUse.ReplaceAllString(speech, "$1 to choose")
+		}
+		if strings.Contains(strings.ToLower(speech), " class") {
+			speech = finalClass.ReplaceAllString(speech, " lesson")
+		}
 	}
-	if native && (restrictedSpeech.MatchString(speech) || commandSpeech.MatchString(speech)) {
-		return "", ""
-	}
-	if local && strings.Contains(q, "?") && uncertain.MatchString(q) && (agreementCue.MatchString(speech) || sharedChoice.MatchString(speech)) {
+	if native && (invalidSpeech(speech) || restrictedSpeech.MatchString(speech) || commandSpeech.MatchString(speech)) {
 		return "", ""
 	}
 	if strings.Contains(q, "?") || questionStart.MatchString(q) || (local && temporalQuestion.MatchString(q)) {
 		return "recall", q
 	}
-	if local && (implicitQuestion.MatchString(q) || uncertain.MatchString(q)) {
+	if local && (implicitQuestion.MatchString(q) || uncertain.MatchString(speech)) {
 		return "", ""
 	}
 	if strings.ContainsAny(strings.TrimRight(q, ".!"), "!;") || strings.Contains(strings.TrimRight(q, "."), ". ") {
 		return "", ""
 	}
-	if native && !personalSpeech.MatchString(q) && !(local && (sharedChoice.MatchString(speech) || agreementCue.MatchString(speech))) {
+	if native && !personalSpeech.MatchString(q) && !(local && (personalChoice(words) || sharedChoice.MatchString(speech) || agreementCue.MatchString(speech))) {
 		return "", ""
 	}
 	if native || durable.MatchString(q) {

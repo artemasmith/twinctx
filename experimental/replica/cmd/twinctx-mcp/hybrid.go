@@ -45,7 +45,9 @@ func hybridQueries(dir, query string) []string {
 	if dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || cfg.Version != 1 {
 		return nil
 	}
-	literal := func(word string) bool { return word != "" && indexTokens.FindString(word) == word }
+	literal := func(word string) bool {
+		return word != "" && strings.IndexFunc(word, func(r rune) bool { return !termRune(r) }) == -1
+	}
 	for k, values := range cfg.Aliases {
 		if !literal(k) || strings.ToLower(k) != k || len(values) == 0 {
 			return nil
@@ -57,7 +59,7 @@ func hybridQueries(dir, query string) []string {
 		}
 	}
 	// A strictly single-hop substitution retains every other query term.
-	terms := indexTokens.FindAllString(strings.ToLower(query), -1)
+	terms := scanTerms(strings.ToLower(query), -1)
 	seen := map[string]bool{strings.Join(terms, " "): true}
 	var variants []string
 	for i, k := range terms {

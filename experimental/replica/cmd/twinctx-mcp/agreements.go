@@ -30,12 +30,16 @@ var workTopic = deferredPattern(`(?i)(смет[ауые]|подрядчик|со
 var conditional = deferredPattern(`(?i)(^|[ ,])(если|if|unless|whether|suppose|assuming)([ ,.!?]|$)`)
 
 var temporalQuestion = deferredPattern(`(?i)^(во сколько|в котором часу|на какое время|к какому времени|в какой день|на какой день|в какое время|at what time|remind me when) `)
+var preferenceForm = deferredPattern(`(?i)\bwould rather\b`)
 var clockTime = deferredPattern(`\b([01]?[0-9]|2[0-3]):[0-5][0-9]\b`)
-var agreementIntro = deferredPattern(`(?i)^((мы )?(решили|договорились|условились|сошлись|согласовали|выбрали|договор[её]нность|решено)|(we )?(agreed|decided|settled)): `)
+var agreementIntro = deferredPattern(`(?i)^((мы )?(решили|договорились|условились|сошлись|согласовали|выбрали|договор[её]нность|решено|поправка|уточнение|уточняю|исправление|обновление|решение|мой выбор|по умолчанию|предпочитаю|предпочтение|новый план)|(we )?(agreed|decided|settled|correction|update|decision|change of plan)): `)
 
 // Colons are disallowed in transcripts and payloads. Mask only valid clock
 // times and explicit introductory clauses for classification, never storage.
 func localSpeech(text string) string {
+	if strings.Contains(strings.ToLower(text), "would rather") {
+		text = preferenceForm.ReplaceAllString(text, "prefer")
+	}
 	if strings.Contains(text, ":") {
 		text = clockTime.ReplaceAllString(text, "time")
 		text = agreementIntro.ReplaceAllString(text, "$1, ")

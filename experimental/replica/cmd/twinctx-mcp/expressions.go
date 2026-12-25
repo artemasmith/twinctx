@@ -4,7 +4,9 @@ package main
 
 import (
 	"regexp"
+	"strings"
 	"sync"
+	"unicode"
 )
 
 // A CLI forwarding an event to the Unix service never parses a turn.
@@ -19,5 +21,40 @@ func (e expression) MatchString(s string) bool { return e().MatchString(s) }
 func (e expression) ReplaceAllString(s, replacement string) string {
 	return e().ReplaceAllString(s, replacement)
 }
-func (e expression) FindAllString(s string, n int) []string { return e().FindAllString(s, n) }
-func (e expression) FindString(s string) string             { return e().FindString(s) }
+
+// Direct Unicode category checks avoid compiling large character classes
+// on every one-shot invocation. Preserve the exact token boundaries and limit.
+func termRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+
+func scanTerms(s string, n int) []string {
+	if n == 0 {
+		return nil
+	}
+	start := -1
+	var result []string
+	for i, r := range s {
+		if termRune(r) {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			result = append(result, s[start:i])
+			if len(result) == n {
+				return result
+			}
+			start = -1
+		}
+	}
+	if start >= 0 {
+		result = append(result, s[start:])
+	}
+	return result
+}
+func invalidSpeech(s string) bool {
+	for _, r := range s {
+		if !termRune(r) && !unicode.IsMark(r) && !strings.ContainsRune(" ,.!?'’—–-", r) {
+			return true
+		}
+	}
+	return false
+}

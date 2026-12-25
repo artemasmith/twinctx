@@ -16,7 +16,7 @@ import (
 func recallSearch(dir, prompt, project, personal string) ([]Fact, object, error) {
 	var names, terms []string
 	seen := make(map[string]bool)
-	for i, token := range indexTokens.FindAllString(prompt, 128) {
+	for i, token := range scanTerms(prompt, 128) {
 		word := strings.ToLower(token)
 		if len(word) > 128 || utf8.RuneCountInString(word) < 3 || seen[word] || recallNoise(word) {
 			continue
@@ -87,7 +87,7 @@ func rankHints(facts []Fact, terms []string, project string, named bool) []Fact 
 	for _, f := range facts {
 		body := strings.TrimPrefix(f.Text, strings.TrimPrefix(f.ID, "vault:")+"\n")
 		lower := strings.ToLower(body)
-		words := indexTokens.FindAllString(strings.ToLower(f.Text), -1)
+		words := scanTerms(strings.ToLower(f.Text), -1)
 		found := make(map[string]bool, len(terms))
 		for _, w := range words {
 			found[w] = true

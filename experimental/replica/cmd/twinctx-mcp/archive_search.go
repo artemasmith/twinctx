@@ -131,7 +131,7 @@ func archiveHits(db *sql.DB, query, project string, limit int) ([]object, error)
 	stmt := `SELECT d.hash,substr(d.text,1,1024),d.project,d.kind
  FROM archive_docs d WHERE d.hash=?1` + scope + ` LIMIT ?3`
 	if b, err := hex.DecodeString(arg); err != nil || len(b) != 32 {
-		terms := indexTokens.FindAllString(query, -1)
+		terms := scanTerms(query, -1)
 		if len(terms) == 0 {
 			return hits, nil
 		}

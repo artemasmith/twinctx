@@ -85,7 +85,7 @@ func snapshotHint(db *sql.DB, dir, q string) object {
 	short := map[string]bool{}
 	// Mixed identifiers are literal anchors. Stemming Маяк000 to Маяк0*
 	// would match other subjects even if the attribute also matches.
-	for i, token := range indexTokens.FindAllString(strings.ToLower(q), -1) {
+	for i, token := range scanTerms(strings.ToLower(q), -1) {
 		if strings.IndexFunc(token, unicode.IsDigit) >= 0 && strings.IndexFunc(token, unicode.IsLetter) >= 0 {
 			identifiers = append(identifiers, `"`+token+`"`)
 			continue
@@ -153,7 +153,7 @@ func snapshotHint(db *sql.DB, dir, q string) object {
 			}
 			best, score := 0, 0
 			for i, hit := range hits {
-				tokens := indexTokens.FindAllString(strings.ToLower(hit.Text), -1)
+				tokens := scanTerms(strings.ToLower(hit.Text), -1)
 				n := 0
 				for _, part := range parts {
 					prefix := strings.HasSuffix(part, "*")

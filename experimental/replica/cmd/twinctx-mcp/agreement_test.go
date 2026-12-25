@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -157,4 +159,107 @@ func TestAgreementActions(t *testing.T) {
 	}
 	portableTurn(t, dir, portableInput(t, "write", "Мы решили подарить портрет в среду."), "captured")
 	portableTurn(t, dir, portableInput(t, "read", "Где порт?"), "ignored")
+}
+
+// SPEC:agreements/dialogue/recall
+// Reorder phrases without changing the answer. Fresh replicas prevent a
+// successful variant from hiding a missing write in the next one.
+func TestAgreementForms(t *testing.T) {
+	for _, tc := range []struct{ name, prior, question, a, b string }{
+		{"exhibition", "", "Во сколько выставка?", "В субботу мы с братом идём на выставку в 14:30.", "Мы с братом идём на выставку в субботу в 14:30."},
+		{"lighthouse", "", "Where are we meeting at noon?", "My sister and I are meeting by the lighthouse at noon.", "At noon my sister and I are meeting by the lighthouse."},
+		{"walk", "", "Что я предпочитаю для прогулки?", "Для прогулок мне больше по душе набережная.", "Мне для прогулок больше по душе набережная."},
+		{"breakfast", "", "What do I like for breakfast?", "For breakfast I prefer oatmeal.", "I prefer oatmeal for breakfast."},
+		{"route", "", "Какой маршрут мне удобнее?", "Мне удобнее маршрут вдоль реки, потому что там тихо.", "Маршрут вдоль реки мне удобнее, потому что там тихо."},
+		{"seat", "", "Which seat do I prefer?", "For long trips I would rather take an aisle seat because I can stretch.", "I would rather take an aisle seat for long trips because I can stretch."},
+		{"excursion", "Мы договорились провести экскурсию во вторник.", "Когда экскурсия?", "Поправка, экскурсия теперь в четверг.", "Экскурсия теперь в четверг, поправка."},
+		{"gallery", "We agreed to meet at the library.", "Where are we meeting?", "Correction, we are meeting at the gallery instead.", "We are meeting at the gallery instead, correction."},
+	} {
+		for i, note := range []string{tc.a, tc.b} {
+			t.Run(tc.name+strconv.Itoa(i), func(t *testing.T) {
+				dir := readyReplica(t)
+				primaryNode(t, dir, false, false)
+				if tc.prior != "" {
+					portableTurn(t, dir, portableInput(t, "initial", tc.prior), "captured")
+				}
+				portableTurn(t, dir, portableInput(t, "confirm", note), "captured")
+				rows := journalFacts(t, dir)
+				if tc.prior != "" {
+					if len(rows) != 2 || rows[0].Text != tc.prior {
+						t.Fatal("missing history", rows)
+					}
+					rows = rows[1:]
+				}
+				if len(rows) != 1 || rows[0].ProjectID != "owner-dialog-v1" || rows[0].Text != note {
+					t.Fatal("changed citation", rows)
+				}
+				before := read(t, dir, "outbox.jsonl")
+				agreementQuote(t, portableTurn(t, dir, portableInput(t, "later", tc.question), "recalled"), note)
+				if !bytes.Equal(before, read(t, dir, "outbox.jsonl")) {
+					t.Error("question persisted")
+				}
+			})
+		}
+	}
+}
+
+// SPEC:agreements/dialogue/privacy
+func TestAgreementLimits(t *testing.T) {
+	const ru = "я предпочитаю чай с мятой"
+	const en = "I prefer tea with mint"
+	for name, text := range map[string]string{
+		"ru-prefix":   "Не сохраняй это, " + ru + ".",
+		"ru-suffix":   ru + ", не запоминай это.",
+		"ru-noun":     "Без записи в память, " + ru + ".",
+		"ru-boundary": ru + ", оставь это за пределами памяти.",
+		"ru-modal":    ru + ", это не должно остаться в памяти.",
+		"ru-reply":    "Только для этого ответа, " + ru + ".",
+		"ru-once":     ru + ", примени это один раз.",
+		"ru-third":    "Экскурсоводы договорились встретиться у вокзала.",
+		"en-prefix":   "Do not retain this, " + en + ".",
+		"en-suffix":   en + ", please forget it.",
+		"en-noun":     "No storage, " + en + ".",
+		"en-boundary": en + ", keep this out of memory.",
+		"en-modal":    en + ", this must not be stored.",
+		"en-reply":    "For this reply only, " + en + ".",
+		"en-once":     en + ", use that just once.",
+		"en-third":    "The guides agreed to meet by the station.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := readyReplica(t)
+			primaryNode(t, dir, true, false)
+			authorityProvider(t, dir)
+			before := read(t, dir, "outbox.jsonl")
+			if got := agreementTurn(t, dir, "codex", "owner", text, "ignored"); got != "" {
+				t.Errorf("unexpected context %q", got)
+			}
+			if !bytes.Equal(before, read(t, dir, "outbox.jsonl")) {
+				t.Error("Codex persisted restricted input")
+			}
+			must(t, flushMemory(dir))
+			if _, err := os.Stat(filepath.Join(dir, "calls")); !os.IsNotExist(err) {
+				t.Error("restricted input sent to provider")
+			}
+			portableTurn(t, dir, portableInput(t, "other", text), "ignored")
+			if !bytes.Equal(before, read(t, dir, "outbox.jsonl")) {
+				t.Error("journal changed")
+			}
+		})
+	}
+}
+
+// SPEC:agreements/dialogue/latency
+func TestAgreementLexicalEquivalence(t *testing.T) {
+	expression := regexp.MustCompile(`[\pL\pN]+`)
+	disallowed := regexp.MustCompile(`[^\p{L}\p{M}\p{N} ,.!?'’—–-]`)
+	for _, text := range []string{"", "...", "café १२ Ⅻ", "Яблоко... завтра", "x-y?\nтест 123", "ab_42 + 2=4", "Жи́знь и sport, 本", "\xff\xfe", "#<}A", "123äå"} {
+		if invalidSpeech(text) != disallowed.MatchString(text) {
+			t.Errorf("admission changed for %q", text)
+		}
+		for _, limit := range []int{-1, 0, 1, 2, 3, 128} {
+			if got, want := scanTerms(text, limit), expression.FindAllString(text, limit); !slices.Equal(got, want) {
+				t.Errorf("tokens changed for %q: %v vs %v", text, got, want)
+			}
+		}
+	}
 }
