@@ -108,7 +108,7 @@ func (n *turnNode) turn(t *testing.T, msg, want string) float64 {
 func measureTurns(t *testing.T, bins map[string]string, results map[string]*turnSeries, client, path string, batch, count int) {
 	t.Helper()
 	var nodes []*turnNode
-	for _, version := range []string{"1f4d915", "bc6cd39", "candidate"} {
+	for _, version := range []string{"1f4d915", "bc6cd39", "baseline", "candidate"} {
 		bin := bins[version]
 		if bin == "" || (version == "1f4d915" && client == "generic") {
 			continue
@@ -180,7 +180,8 @@ func measureTurns(t *testing.T, bins map[string]string, results map[string]*turn
 }
 
 // SPEC:agreements/dialogue/latency
-// Set TWINCTX_BENCH_DIR to a directory containing {1f4d915,bc6cd39,candidate}/mcp.
+// Release checks use TWINCTX_BENCH_DIR/{baseline,candidate}/mcp on each node.
+// Keep the historical {1f4d915,bc6cd39,candidate}/mcp comparison available.
 // Without it the test exercises all three transports but makes no timing claims.
 func TestAgreementLatency(t *testing.T) {
 	t.Setenv("HERMES_SESSION_CHAT_ID", "")
@@ -191,7 +192,13 @@ func TestAgreementLatency(t *testing.T) {
 		bins["candidate"] = maintenanceBin(t)
 	} else {
 		batches, count = 5, 20
-		for _, v := range []string{"1f4d915", "bc6cd39", "candidate"} {
+		versions := []string{"1f4d915", "bc6cd39", "candidate"}
+		if _, err := os.Stat(filepath.Join(root, "baseline", "mcp")); err == nil {
+			versions = []string{"baseline", "candidate"}
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		for _, v := range versions {
 			bins[v] = filepath.Join(root, v, "mcp")
 		}
 	}

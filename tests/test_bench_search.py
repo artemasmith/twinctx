@@ -2,9 +2,11 @@
 
 import importlib
 import json
+import os
 import socket
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -245,3 +247,58 @@ def test_independent_replay_catches_false_report(frozen):
     path.write_bytes(b.lines(rows))
     with pytest.raises(ValueError, match="reproducible"):
         b.execute(frozen)
+
+
+@pytest.mark.skipif(
+    os.environ.get("TWINCTX_SEARCH_LIVE") != "1",
+    reason="Нужны реальные замеры TwinCTX и Funes",
+)
+def test_live_search_comparison(capsys):
+    """Пересчитать завершённый прогон без новых запросов к моделям."""
+    root = Path(__file__).resolve().parents[1]
+    work = root / ".mshift"
+    directory = work / "evidence/twin-hybrid-search"
+    args = SimpleNamespace(
+        mode="verify",
+        dir=directory,
+        baseline=work / "baseline-search",
+        candidate=work / "candidate-search",
+        socket=Path(os.environ["TWINCTX_SEARCH_SOCKET"]),
+    )
+    assert args.socket.is_absolute()
+    assert (directory / "report.json").is_file(), "Нет итогового отчёта"
+    assert b.execute(args)
+    current = b.report(args, b.manifest(args))
+    assert current == b.read(directory / "report.json")
+    assert current["passed"] is True
+
+    # Считаем попадания прямо по ID, без rank и агрегатов стенда.
+    cases = b.inputs()["visible"][1]
+    assert len(cases) == 275
+    for name in ("candidate-visible", "funes", "funes-repeat"):
+        lines = (directory / f"{name}.jsonl").read_bytes().splitlines()
+        rows = [json.loads(line) for line in lines]
+        for k, metric in ((1, "top1"), (8, "topk")):
+            hits = sum(
+                bool(set(row["ids"][:k]).intersection(case.expected))
+                for row, case in zip(rows, cases, strict=True)
+            )
+            assert current["results"][name][metric] == hits / 275
+    assert current["results"]["baseline-full"]["paraphrase"] == 25
+    assert current["results"]["candidate-full"]["paraphrase"] > 25
+
+    with tempfile.NamedTemporaryFile(
+        dir=directory, prefix="live-comparison-", suffix=".json", delete=False
+    ) as artifact:
+        artifact.write(b.bench.encode(current))
+    result = {
+        "scenario": "hybrid-search/качество/сравнение-выдачи",
+        "execution": "live",
+        "status": "PASS",
+        "evidence": [str(Path(artifact.name).relative_to(root))],
+    }
+    with capsys.disabled():
+        print(
+            "\nMSHIFT_PRODUCT_RESULT:" + json.dumps(result, ensure_ascii=False),
+            flush=True,
+        )

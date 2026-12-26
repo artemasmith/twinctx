@@ -173,3 +173,126 @@ func TestSearchIndexLargeProject(t *testing.T) {
 		t.Fatalf("unexpected shortlist: %+v", got)
 	}
 }
+
+// SPEC:hybrid-search/поиск-решений/обновление-индекса
+func TestSearchIndexLive(t *testing.T) {
+	s := newLiveSearch(t)
+	const query = "Почему остановили выкат?"
+	const previous = "Релиз отменён из-за сбоя оплаты."
+	const revoked = "Релиз отменён из-за сбоя оплаты!"
+	const current = "Релиз отменён из-за сбоя оплаты"
+	write := func(text string, expired bool) {
+		second := object{"id": "revoked", "project_id": "P", "text": revoked}
+		if expired {
+			second["valid_to"] = "2024-01-01"
+		}
+		snapshot(t, s.dir, object{"id": "a", "project_id": "P", "text": text}, second,
+			object{"id": "other", "project_id": "Q", "text": "Вне области поиска"},
+			object{"id": "historic", "project_id": "P", "text": "История", "valid_to": "2022-01-01"})
+	}
+	write(previous, false)
+	path := filepath.Join(s.dir, "search-vectors.sqlite")
+	publish := func(failure string, inputs ...string) {
+		t.Helper()
+		state := read(t, s.dir, "state.json")
+		journal := read(t, s.dir, "outbox.jsonl")
+		out, err := exec.Command(s.bin, "-dir", s.dir, "-index-search").CombinedOutput()
+		code := 0
+		if failure == "" {
+			must(t, err)
+			info, e := os.Stat(path)
+			must(t, e)
+			if info.Mode().Perm() != 0600 {
+				t.Fatal(info.Mode())
+			}
+		} else {
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), failure) || strings.Contains(string(out), "Релиз") {
+				t.Fatalf("expected %q, got %v %s", failure, err, out)
+			}
+			code = exit.ExitCode()
+		}
+		s.expect(inputs...)
+		if !bytes.Equal(state, read(t, s.dir, "state.json")) || !bytes.Equal(journal, read(t, s.dir, "outbox.jsonl")) {
+			t.Fatal("source changed")
+		}
+		s.trace = append(s.trace, object{"command": "-index-search", "exit": code, "diagnostic": string(out), "state_sha256": archiveDigest(state), "journal_sha256": archiveDigest(journal)})
+	}
+	publish("", "passage: "+previous, "passage: "+revoked)
+	publish("")
+	c := connect(t, s.dir, s.bin)
+	lookup := func(want int) []vectorCandidate {
+		t.Helper()
+		data := s.query(c, "search", projectQuery("P", query), false)
+		v := s.expect("query: " + query)[0]
+		candidates, err := vectorCandidates(context.Background(), s.dir, "P", v)
+		must(t, err)
+		s.trace = append(s.trace, object{"candidates": candidates})
+		rows := data["hits"].([]any)
+		if len(rows) != want {
+			t.Fatal(data)
+		}
+		if want == 1 {
+			h := rows[0].(object)
+			if h["id"] != "a" || h["project_id"] != "P" || h["text"] != current || len(candidates) != 1 || candidates[0].TextHash != archiveDigest([]byte(current)) {
+				t.Fatal(data, candidates)
+			}
+		}
+		return candidates
+	}
+	before := lookup(2)
+	if len(before) != 2 {
+		t.Fatal(before)
+	}
+	for id, text := range map[string]string{"a": previous, "revoked": revoked} {
+		if !slices.ContainsFunc(before, func(x vectorCandidate) bool {
+			return x.ID == id && x.TextHash == archiveDigest([]byte(text)) && x.Score >= minSearchCosine
+		}) {
+			t.Fatal(before)
+		}
+	}
+	write(current, true)
+	stale := func() {
+		t.Helper()
+		if got := lookup(0); !slices.EqualFunc(got, before, func(a, b vectorCandidate) bool { return a.ID == b.ID && a.TextHash == b.TextHash && a.Hash == b.Hash }) {
+			t.Fatal("partial publication", got)
+		}
+		local := s.query(c, "search", projectQuery("P", "Релиз отменён"), false)["hits"].([]any)
+		s.expect("query: Релиз отменён")
+		if len(local) != 1 || local[0].(object)["id"] != "a" || local[0].(object)["text"] != current {
+			t.Fatal(local)
+		}
+	}
+	stale()
+	db, err := openVectors(s.dir, true)
+	must(t, err)
+	defer db.Close()
+	tx, err := db.Begin()
+	must(t, err)
+	publish("vector cache locked or unavailable")
+	must(t, tx.Rollback())
+	stale()
+	// Abort an actual SQLite write without exhausting the host filesystem.
+	_, err = db.Exec("CREATE TRIGGER full AFTER INSERT ON vectors BEGIN SELECT RAISE(ABORT,'disk full'); END")
+	must(t, err)
+	publish("cannot publish vector cache", "passage: "+current)
+	stale()
+	_, err = db.Exec("DROP TRIGGER full; UPDATE format SET version='incompatible'")
+	must(t, err)
+	if hits := s.query(c, "search", projectQuery("P", query), false)["hits"].([]any); len(hits) != 0 {
+		t.Fatal(hits)
+	}
+	s.expect()
+	must(t, db.Close())
+	must(t, os.Remove(path))
+	if hits := s.query(c, "search", projectQuery("P", query), false)["hits"].([]any); len(hits) != 0 {
+		t.Fatal(hits)
+	}
+	s.expect()
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("read recreated cache")
+	}
+	publish("", "passage: "+current)
+	lookup(1)
+	s.record("hybrid-search/поиск-решений/обновление-индекса")
+}
