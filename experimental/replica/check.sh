@@ -20,6 +20,11 @@ case "${1:-all}" in
             stream_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestStream" ./cmd/twinctx-mcp ;;
             client_test.go|facts_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestOwner" ./cmd/twinctx-mcp ;;
             store_test.go) go test -count=1 -v . ;;
+            search_contract_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestSearchContract" ./cmd/twinctx-mcp ;;
+            search_provider_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestSearchProvider" ./cmd/twinctx-mcp ;;
+            search_index_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestSearchIndex" ./cmd/twinctx-mcp ;;
+            search_rank_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestSearchRank" ./cmd/twinctx-mcp ;;
+            search_fallback_test.go) go test -tags sqlite_fts5 -count=1 -v -run "^TestSearchFallback" ./cmd/twinctx-mcp ;;
             search_test.go|recall_test.go|vault_test.go|semantic_test.go|dialog_test.go|native_test.go|authority_test.go|policy_test.go|maintenance_test.go|quality_test.go|service_test.go|unified_test.go|measurement_test.go|automatic_test.go|ranking_test.go|hybrid_test.go) go test -tags sqlite_fts5 -count=1 -v ./cmd/twinctx-mcp ;;
             sync_test.go) go test -count=1 -v ./cmd/twinsync ;;
             *) exit 2 ;;

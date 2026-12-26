@@ -8,11 +8,16 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Read both indexes in the same deferred transaction. Never use this path
 // for recall, temporal queries or the private owner projections.
 func unifiedSearch(dir, query, project string, limit int, at int64) object {
+	extra := newSearchSupplement(dir, project, query)
+	if extra.cfg.Version != 0 {
+		at = time.Now().UnixMicro()
+	}
 	private := ownerArchiveProject(project)
 	depth := limit
 	if !private {
@@ -53,7 +58,7 @@ func unifiedSearch(dir, query, project string, limit int, at int64) object {
 		}
 		return `"` + strings.Join(terms, `" "`) + `"`, nil
 	}
-	live, status, err := searchIndexAt(dir, project, depth, at, build, read)
+	live, status, err := searchIndexAt(dir, project, depth, at, build, read, extra.read)
 	if err != nil {
 		return object{"error": "search unavailable", "status": "degraded", "hits": []Fact{}}
 	}
@@ -66,6 +71,7 @@ func unifiedSearch(dir, query, project string, limit int, at int64) object {
 			hits = appendVariants(hits, expanded, limit)
 		}
 	}
+	hits = extra.fuse(status, query, hits, limit)
 	if len(hits) > 0 && status == "not_found" {
 		status = "source_found"
 	}
