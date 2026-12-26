@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -67,7 +68,7 @@ func search(dir, query, project string, limit int) ([]Fact, error) {
 	return hits, err
 }
 
-func searchAt(dir, query, project string, limit int, at int64) ([]Fact, string, error) {
+func searchAt(dir, query, project string, limit int, at int64, supplement ...func(*sql.DB) error) ([]Fact, string, error) {
 	hits := []Fact{}
 	terms := scanTerms(query, -1)
 	if len(terms) == 0 {
@@ -75,7 +76,7 @@ func searchAt(dir, query, project string, limit int, at int64) ([]Fact, string, 
 	}
 	// Only literal terms, even if the user types FTS syntax.
 	match := `"` + strings.Join(terms, `" "`) + `"`
-	return searchIndexAt(dir, project, limit, at, func(*sql.DB) (string, error) { return match, nil })
+	return searchIndexAt(dir, project, limit, at, func(*sql.DB) (string, error) { return match, nil }, supplement...)
 }
 
 func openFreshIndex(dir string) (*sql.DB, error) {
@@ -560,4 +561,154 @@ func openIndex(dir string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// searchSupplement holds no authoritative text. Resolve the vector references
+// in the lexical snapshot, after the network call and before scoring.
+type searchSupplement struct {
+	dir, project, query string
+	cfg                 searchConfig
+	candidates          []vectorCandidate
+	facts               []Fact
+	version             indexVersion
+	vaultStamp          string
+	stop                int64
+}
+
+func newSearchSupplement(dir, project, query string) *searchSupplement {
+	s := &searchSupplement{dir: dir, project: project, query: query}
+	if project == "" || ownerArchiveProject(project) {
+		return s
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), searchNetworkBudget)
+	defer cancel()
+	cfg, err := loadSearchConfig(dir)
+	if err == nil && cfg.allows(project) {
+		s.cfg = cfg
+		s.candidates = semanticPool(ctx, dir, project, query)
+		if s.candidates != nil {
+			s.version, err = readVersion(dir)
+			if err != nil {
+				s.candidates = nil
+				return s
+			}
+			s.vaultStamp, err = sourceStamp(filepath.Join(dir, "vault.json"))
+			if err != nil {
+				s.candidates = nil
+			}
+		}
+	}
+	return s
+}
+
+func (s *searchSupplement) read(db *sql.DB) error {
+	if s.candidates == nil || !s.cfg.unchanged(s.dir) {
+		return nil
+	}
+	at := time.Now().UnixMicro()
+	vault := vaultEnabled(s.dir)
+	// A repeated heading identifies a group, not the topic within it.
+	// For these queries use the visible FTS postings to require support
+	// beyond the heading, even when the vector matched the heading alone.
+	terms := scanTerms(s.query, 13)
+	if len(terms) >= 3 && len(terms) <= 12 {
+		prefix := `^"` + strings.Join(terms[:2], " ") + `"`
+		const visible = ` AND ((?5 AND d.hash GLOB 'vault:*') OR (v.status='verified' AND v.start<=?3 AND ?3<v.stop))`
+		var repeated bool
+		err := db.QueryRow("SELECT EXISTS(SELECT 1 "+matchingDocs+visible+" LIMIT 1 OFFSET ?4)", prefix, s.project, at, 2, vault).Scan(&repeated)
+		if err != nil {
+			return nil
+		}
+		if repeated {
+			match := prefix + ` AND ("` + strings.Join(terms[2:], `" OR "`) + `")`
+			rows, err := db.Query("SELECT d.id, CASE WHEN d.hash GLOB 'vault:*' THEN snippet(words,0,'','',' … ',48) ELSE d.text END, d.project, v.stop "+matchingDocs+visible+" ORDER BY rank,d.id LIMIT ?4", match, s.project, at, 30, vault)
+			if err != nil {
+				return nil
+			}
+			defer rows.Close()
+			var matches []Fact
+			for rows.Next() {
+				var f Fact
+				var stop sql.NullInt64
+				if rows.Scan(&f.ID, &f.Text, &f.ProjectID, &stop) != nil {
+					return nil
+				}
+				if stop.Valid && (s.stop == 0 || stop.Int64 < s.stop) {
+					s.stop = stop.Int64
+				}
+				matches = append(matches, f)
+			}
+			if rows.Err() == nil {
+				s.facts = matches
+			}
+			return nil
+		}
+	}
+	for _, c := range s.candidates {
+		var f Fact
+		var stop sql.NullInt64
+		err := db.QueryRow(`SELECT d.id,d.text,d.project,v.stop FROM docs d LEFT JOIN visibility v ON v.hash=d.hash
+ WHERE d.hash=? AND d.id=? AND d.project=? AND ((? AND d.hash GLOB 'vault:*')
+ OR (v.status='verified' AND v.start<=?5 AND ?5<v.stop))`, c.Hash, c.ID, s.project, vault, at).Scan(&f.ID, &f.Text, &f.ProjectID, &stop)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			s.facts = nil
+			return nil
+		}
+		if c.TextHash != fmt.Sprintf("%x", sha256.Sum256([]byte(f.Text))) {
+			continue
+		}
+		if strings.HasPrefix(c.Hash, "vault:") {
+			// A semantic hit has no FTS offset to center a snippet on.
+			chars := 0
+			for i := range f.Text {
+				if chars == 1200 {
+					f.Text = f.Text[:i] + " …"
+					break
+				}
+				chars++
+			}
+		}
+		if stop.Valid && (s.stop == 0 || stop.Int64 < s.stop) {
+			s.stop = stop.Int64
+		}
+		s.facts = append(s.facts, f)
+	}
+	return nil
+}
+
+func (s *searchSupplement) current() bool {
+	version, err := readVersion(s.dir)
+	if err != nil || version != s.version {
+		return false
+	}
+	vault, e := sourceStamp(filepath.Join(s.dir, "vault.json"))
+	return e == nil && vault == s.vaultStamp && s.cfg.unchanged(s.dir) && (s.stop == 0 || time.Now().UnixMicro() < s.stop)
+}
+
+func (s *searchSupplement) fuse(status, query string, lexical []object, limit int) []object {
+	if len(s.facts) == 0 || (status != "verified" && status != "source_found" && status != "not_found") || !s.current() {
+		return lexical
+	}
+	merged := fuseHits(query, lexical, mergeSources(s.facts, nil, nil, len(s.facts)), limit)
+	if !s.current() {
+		return lexical
+	}
+	return merged
+}
+
+func searchPrimary(dir, query, project string, limit int) ([]Fact, error) {
+	extra := newSearchSupplement(dir, project, query)
+	facts, status, err := searchAt(dir, query, project, limit, time.Now().UnixMicro(), extra.read)
+	if err != nil || len(extra.facts) == 0 {
+		return facts, err
+	}
+	rows := extra.fuse(status, query, mergeSources(facts, nil, nil, limit), limit)
+	out := make([]Fact, 0, len(rows))
+	for _, h := range rows {
+		out = append(out, Fact{ID: h["id"].(string), Text: h["text"].(string), ProjectID: h["project_id"].(string)})
+	}
+	return out, nil
 }
