@@ -288,3 +288,30 @@ func TestPortableCorpus(t *testing.T) {
 		})
 	}
 }
+
+// SPEC:dialogue/context/portable
+// SPEC:automatic/context/diagnosis
+func TestPortableCaptureAccounting(t *testing.T) {
+	dir := readyReplica(t)
+	primaryNode(t, dir, false, false)
+	turn := portableInput(t, "alpha", poolNote)
+	portableTurn(t, dir, turn, "captured")
+	if rows := journalFacts(t, dir); len(rows) != 1 || rows[0].Text != poolNote || rows[0].ProjectID != dialogProject {
+		t.Fatal(rows)
+	}
+	check := func(calls, failures int64) {
+		t.Helper()
+		report, err := readObservatory(dir)
+		must(t, err)
+		r := report.Operations["dialog_capture"]
+		if r.Calls != calls || r.Errors != failures || r.Items != 1 {
+			t.Fatalf("capture stats: %+v", r)
+		}
+	}
+	check(1, 0)
+	portableTurn(t, dir, portableInput(t, "alpha", "Я выбираю чай, не запоминай"), "ignored")
+	check(1, 0)
+	must(t, os.Remove(filepath.Join(dir, "config.json")))
+	portableTurn(t, dir, turn, "unavailable")
+	check(2, 1)
+}

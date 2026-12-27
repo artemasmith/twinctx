@@ -57,11 +57,9 @@ func runGeneric(dir string, in io.Reader, out io.Writer) error {
 	op, text := parseTurn(in)
 	switch op {
 	case "capture":
-		if captureLocal(dir, text, false) != nil {
-			recordStats(dir, "dialog_capture", true, 0, time.Since(start))
+		if capturePersonalTurn(dir, text, false, start) != nil {
 			return reply("unavailable", "")
 		}
-		recordStats(dir, "dialog_capture", false, 1, time.Since(start))
 		return reply("captured", "")
 	case "recall":
 		result := localHint(dir, text)
