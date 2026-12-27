@@ -150,6 +150,18 @@ func dialogCall(ctx context.Context, dir, op, text, deliveryID string, native bo
 	return runSemantic(ctx, cfg.Command, data, kind, dialogProject, failure)
 }
 
+// Call only after the client has authorised a personal turn. The client
+// owns the enrichment policy and the start of its latency measurement.
+func capturePersonalTurn(dir, text string, enrich bool, start time.Time) error {
+	err := captureLocal(dir, text, enrich)
+	saved := 0
+	if err == nil {
+		saved = 1
+	}
+	recordStats(dir, "dialog_capture", err != nil, saved, time.Since(start))
+	return err
+}
+
 func dialogRecall(dir string, ev recallEvent, q string) string {
 	if ev.Extra.Parent != "" {
 		return ""
@@ -208,12 +220,7 @@ func dialogRecall(dir string, ev recallEvent, q string) string {
 			legacy, _ := dialogText(text, true)
 			enrich = legacy == "capture"
 		}
-		failed = captureLocal(dir, text, enrich) != nil
-		saved := 1
-		if failed {
-			saved = 0
-		}
-		recordStats(dir, "dialog_capture", failed, saved, time.Since(start))
+		failed = capturePersonalTurn(dir, text, enrich, start) != nil
 	} else if op == "capture" {
 		failed = queueDialog(dir, text, cfg.Native) != nil
 	} else if !primary && op == "recall" {
